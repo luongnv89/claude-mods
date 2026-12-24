@@ -19,6 +19,7 @@ export type Job = {
 
 /** The desktop app's own tool. A terminal session has no such tool. */
 export const START_TOOL = 'mcp__ccd_session__start_session'
+export const DISMISS_TOOL = 'mcp__ccd_session__dismiss_task'
 
 /** The app takes no longer name; a number is never cut to fit. */
 const NAME_MAX = 24
@@ -72,6 +73,24 @@ export const desktopRequest = (job: Job, isInPlace: boolean, cwd: string | undef
   ...(cwd === undefined ? {} : { cwd }),
 }) as const
 
+/**
+ * The same job as a card that starts nothing until the person presses it. It may
+ * be pressed much later, when the folder is no longer free, so it asks for a
+ * worktree; only auto-pilot, which can't work in one, keeps a folder it could have.
+ */
+export const proposalRequest = (job: Job, isInPlace: boolean) => {
+  const { use_worktree: _, ...request } = desktopRequest(job, isInPlace, undefined)
+
+  return {
+    ...request,
+    initiation: 'own_initiative',
+    ...(job.kind === 'autopilot' && isInPlace ? {} : { use_worktree: true }),
+  } as const
+}
+
+/** The app refuses to start one from this chat, and names the card as the way to ask. */
+export const isCardAsked = (refusal: string) => refusal.includes('own_initiative')
+
 // Left to itself a background session moves to a worktree before its first edit.
 const STAY = JSON.stringify({ worktree: { bgIsolation: 'none' } })
 
@@ -84,4 +103,5 @@ export const backgroundArgs = (job: Job, isInPlace: boolean, now: number) => [
 
 /** The id each way prints once the session exists; without one, nothing started. */
 export const desktopId = (text: string) => /\blocal_[\w-]+/.exec(text)?.[0]
+export const proposalId = (text: string) => /\btask_[\da-f]{8}\b/.exec(text)?.[0]
 export const backgroundId = (text: string) => /backgrounded\W+([0-9a-f]{6,})/.exec(text)?.[1]
