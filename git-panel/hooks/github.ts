@@ -9,11 +9,11 @@ export const REPO_ARGS = [
 ]
 export const PR_ARGS = [
   'pr', 'list', '--limit', String(LIMIT), '--json',
-  'number,title,url,author,isDraft,headRefName,headRefOid,createdAt,reviewDecision,statusCheckRollup,mergeable',
+  'number,title,body,url,author,isDraft,headRefName,headRefOid,updatedAt,reviewDecision,statusCheckRollup,mergeable',
 ]
 export const ISSUE_ARGS = [
   'issue', 'list', '--limit', String(LIMIT), '--json',
-  'number,title,url,author,labels,createdAt',
+  'number,title,body,url,author,labels,updatedAt',
 ]
 
 /** `host/owner/name`, so an action lands on the repo that was listed. */
@@ -42,9 +42,10 @@ type RawRepo = {
 type RawItem = {
   number: number
   title?: string
+  body?: string | null
   url: string
   author?: { login?: string } | null
-  createdAt?: string
+  updatedAt?: string
 }
 type RawPr = RawItem & {
   isDraft?: boolean
@@ -59,6 +60,56 @@ type RawIssue = RawItem & { labels?: { name?: string; color?: string }[] | null 
 // A title is anyone's text: control and invisible characters are dropped.
 const clean = (text: string | undefined) =>
   (text ?? '').replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]+/g, ' ').trim()
+
+// What a row can show of a description, and how much of one is read for it: a
+// body can be 64 kB, and the panel keeps up to 100 of them.
+const EXCERPT = 300
+const EXCERPT_SOURCE = 2000
+
+// Found in one pass, so that a mark inside one of them is not taken for another's:
+// a comment, a block of code (left open, either runs to the end, as on GitHub), a
+// code span, and an escaped character.
+const LITERAL = /<!--[\s\S]*?(?:-->|$(?![\s\S]))|^[ \t]*(`{3,}(?!`)|~{3,}(?!~)).*\n[\s\S]*?(?:^[ \t]*\1.*$|$(?![\s\S]))|(?<!`)(`{1,2})(?!`)((?:.|\n(?!\n))+?)(?<!`)\2(?!`)|\\([!-/:-@[-`{-~])/gm
+const ENTITY: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' }
+
+/**
+ * A Markdown body as one line of prose. Its headings, template comments, code
+ * blocks and images are left out: they say little without the rest.
+ */
+export function excerpt(body: string | null | undefined): string {
+  // Code spans and escaped characters are put back at the end, as they are.
+  const kept: string[] = []
+  const text = (body ?? '')
+    .replace(/\0/g, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(LITERAL, (_, _fence, _ticks, code?: string, escaped?: string) => {
+      const literal = code ?? escaped
+
+      return literal === undefined ? ' ' : `\0${kept.push(literal) - 1}\0`
+    })
+    .slice(0, EXCERPT_SOURCE)
+    .replace(/!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])/g, ' ')
+    .replace(/^ {0,3}\[[^\]]+\]:.*$/gm, '')
+    .replace(/\[([^\]]*)\](?:\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])/g, '$1')
+    .replace(/<(https?:[^\s<>]+)>/gi, '$1')
+    // A tag within a word or before a full stop leaves no gap; any other does.
+    .replace(/<\/?(?:a|b|code|em|i|kbd|span|strong|sub|sup)\b[^<>]*>/gi, '')
+    .replace(/<\/?[a-z][^<>]*>/gi, ' ')
+    .replace(/^(?:[ \t]*>)+/gm, '')
+    .replace(/^[ \t]*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/gim, '')
+    .replace(/^ {0,3}#{1,6}(?:[ \t].*)?$/gm, '')
+    .replace(/^[-=*_|:+ \t]{3,}$/gm, '')
+    .replace(/^[ \t]*\|.*$/gm, row => row.replace(/\|/g, ' '))
+    .replace(/^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]+|$)(?:\[[ x]\](?=\s|$))?/gim, '')
+    .replace(/(\*\*|~~)(?=\S)([\s\S]*?\S)\1/g, '$2')
+    .replace(/(?<!\w)__(?=\S)([\s\S]*?\S)__(?!\w)/g, '$1')
+    .replace(/\*(?=\S)([^*]*?\S)\*/g, '$1')
+    .replace(/(?<!\w)_(?=\S)([^_]*?\S)_(?!\w)/g, '$1')
+    .replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_, name: string) => ENTITY[name] ?? '')
+    .replace(/\0(\d+)\0/g, (_, i: string) => kept[Number(i)] ?? '')
+
+  return [...clean(text).replace(/\s+/g, ' ')].slice(0, EXCERPT).join('')
+}
 
 const FAILED = ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE']
 
@@ -99,9 +150,10 @@ export function parseRepo(json: string): Repo {
 const itemOf = (raw: RawItem) => ({
   number: raw.number,
   title: clean(raw.title),
+  description: excerpt(raw.body),
   url: raw.url,
   author: clean(raw.author?.login) || 'ghost',
-  createdAt: raw.createdAt ?? '',
+  updatedAt: raw.updatedAt ?? '',
 })
 
 const labelOf = (raw: { name?: string; color?: string }): Label => ({
@@ -123,8 +175,8 @@ export const parseIssues = (json: string): Issue[] =>
     labels: (raw.labels ?? []).map(labelOf).filter(label => label.name),
   }))
 
-export function age(createdAt: string, now: number): string {
-  const seconds = Math.max(0, (now - Date.parse(createdAt)) / 1000)
+export function age(since: string, now: number): string {
+  const seconds = Math.max(0, (now - Date.parse(since)) / 1000)
   if (Number.isNaN(seconds)) return ''
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m`
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`

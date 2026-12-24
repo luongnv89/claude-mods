@@ -12,11 +12,13 @@ export type Repo = {
 export type PullRequest = {
   number: number
   title: string
+  /** One line of plain text; empty when there is none. */
+  description: string
   url: string
   author: string
   branch: string
   head: string
-  createdAt: string
+  updatedAt: string
   state: string
   tone: Tone
 }
@@ -27,10 +29,12 @@ export type Label = { name: string; color: string | null }
 export type Issue = {
   number: number
   title: string
+  /** One line of plain text; empty when there is none. */
+  description: string
   url: string
   author: string
   labels: Label[]
-  createdAt: string
+  updatedAt: string
 }
 
 export type Listing = {
