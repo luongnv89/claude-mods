@@ -37,7 +37,7 @@ type World = {
   /** What `claude --bg` answers. */
   claude?: { exitCode?: number; stdout?: string; stderr?: string }
   isDirty?: boolean
-  isBusy?: boolean
+  status?: 'busy' | 'waiting'
 }
 
 const START_TOOL = 'mcp__ccd_session__start_session'
@@ -56,7 +56,7 @@ function world(on: On, w: World = {}) {
   on('ui.panes', () => ({ value: [{ id: 'git-panel', title: 'Git Panel', isShown: true, isFocused: false, isPlaced: true }] }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: w.cwd ?? '/work/app' }))
-  on('session.info', () => ({ value: { transcriptPath: '', state: { status: w.isBusy ? 'busy' as const : 'idle' as const } } }))
+  on('session.info', () => ({ value: { transcriptPath: '', state: { status: w.status ?? 'idle' as const } } }))
   on('command.list', () => ({
     value: (w.commands ?? ['issue-resolver', 'issue-pr-review']).map(name => ({ name, description: '', source: 'user' as const })),
   }))
@@ -229,7 +229,7 @@ test('in a terminal, a background session starts in the folder, then in a worktr
       cwd: '/work/app',
     },
     {
-      argv: ['claude', '--bg', '--name', 'resolve-7', '--worktree', 'resolve-7',
+      argv: ['claude', '--bg', '--name', 'resolve-7', '--worktree', `resolve-7-${Date.parse('2026-01-03T00:00:00Z').toString(36)}`,
         'Use the issue-resolver skill on issue #7 of acme/app.'],
       cwd: '/work/app',
     },
@@ -238,7 +238,7 @@ test('in a terminal, a background session starts in the folder, then in a worktr
   await ui.unmount()
 })
 
-for (const [why, more] of [['uncommitted changes', { isDirty: true }], ['a turn at work in it', { isBusy: true }]] as const) {
+for (const [why, more] of [['uncommitted changes', { isDirty: true }], ['a turn at work in it', { status: 'busy' }], ['a turn waiting for the person', { status: 'waiting' }]] as const) {
   test(`a folder with ${why} is left alone: the session gets a worktree`, async ($, on) => {
     const w = world(on, { desktop: DESKTOP, ...more })
     const ui = await open($, w)

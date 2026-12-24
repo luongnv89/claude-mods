@@ -188,7 +188,7 @@ async function close($: $, number: number) {
 async function claimFolder($: $, root: string, isOwn: boolean): Promise<boolean> {
   const status = await $.process.run(['git', 'status', '--porcelain'], { cwd: root }).catch(() => null)
   const isClean = status?.exitCode === 0 && status.stdout.trim() === ''
-  if (!isClean || (isOwn && (await $.session.info()).state?.status === 'busy')) return false
+  if (!isClean || (isOwn && (await $.session.info()).state?.status !== 'idle')) return false
   let isFree = false
   await update($, view, now => {
     isFree = !now.occupied.includes(root)
@@ -208,7 +208,7 @@ async function launch($: $, job: Job, isInPlace: boolean, isOwn: boolean): Promi
 
     return 'Open it from the sidebar.'
   }
-  const ran = await $.process.run(backgroundArgs(job, isInPlace), { cwd: job.root, timeoutMs: 60_000 })
+  const ran = await $.process.run(backgroundArgs(job, isInPlace, await $.clock.now()), { cwd: job.root, timeoutMs: 60_000 })
   const id = backgroundId(ran.stdout)
   if (ran.exitCode !== 0 || !id) {
     throw new Error(firstLine(ran.stderr) || firstLine(ran.stdout) || `claude exited with ${ran.exitCode}`)
@@ -217,7 +217,10 @@ async function launch($: $, job: Job, isInPlace: boolean, isOwn: boolean): Promi
   return `Open it with: claude attach ${id}`
 }
 
-/** Runs the IDD skill in a new session; this chat is never sent anything. */
+/**
+ * Runs the IDD skill in a new session, and sends this chat no prompt. The desktop
+ * app may itself tell this chat when that session ends: its tool can't turn that off.
+ */
 async function start($: $, kind: Job['kind'], number: number) {
   const { skill, verb } = WORK[kind]
   const key = `${kind}-${number}`

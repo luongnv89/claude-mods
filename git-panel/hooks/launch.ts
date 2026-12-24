@@ -42,9 +42,10 @@ export const desktopRequest = (job: Job, isInPlace: boolean, cwd: string | undef
 // Left to itself a background session moves to a worktree before its first edit.
 const STAY = JSON.stringify({ worktree: { bgIsolation: 'none' } })
 
-export const backgroundArgs = (job: Job, isInPlace: boolean) => [
+// `now` keeps a second run on the same number out of the first one's worktree.
+export const backgroundArgs = (job: Job, isInPlace: boolean, now: number) => [
   'claude', '--bg', '--name', nameOf(job),
-  ...(isInPlace ? ['--settings', STAY] : ['--worktree', nameOf(job)]),
+  ...(isInPlace ? ['--settings', STAY] : ['--worktree', `${nameOf(job)}-${now.toString(36)}`]),
   promptOf(job),
 ]
 
