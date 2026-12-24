@@ -1,0 +1,11 @@
+{
+  "name": "claude-mods",
+  "owner": { "name": "Luong NGUYEN" },
+  "plugins": [
+    {
+      "name": "git-panel",
+      "source": "./git-panel",
+      "description": "A side panel of the repo's open pull requests and issues: merge, close, review and resolve them with the IDD skills."
+    }
+  ]
+}

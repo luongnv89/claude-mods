@@ -1,0 +1,5 @@
+.DS_Store
+*.log
+# Written by Claude Code for the machine it runs on
+.claude-plugin/types/
+/*/tsconfig.json
