@@ -83,7 +83,12 @@ function world(on: On, w: World = {}) {
     if (argv[0] === 'git') {
       const cwd = e.init?.cwd ?? ''
       if (cwd.startsWith('/broken')) return { deny: 'spawn refused' }
-      if (argv[1] === 'status') return answer(w.isDirty ? ' M a.ts\n' : '')
+      if (argv[1] === 'status') {
+        // IDD's log is always there; git leaves it out only when told to.
+        const log = argv.includes(':(exclude).idd') ? '' : '?? .idd/\n'
+
+        return answer(log + (w.isDirty ? ' M a.ts\n' : ''))
+      }
 
       return cwd.startsWith('/none') ? answer('', 128, 'fatal: not a git repository') : answer(`${cwd}\n`)
     }

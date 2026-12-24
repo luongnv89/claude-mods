@@ -186,7 +186,10 @@ async function close($: $, number: number) {
  * session there would pull the files from under the first.
  */
 async function claimFolder($: $, root: string, isOwn: boolean): Promise<boolean> {
-  const status = await $.process.run(['git', 'status', '--porcelain'], { cwd: root }).catch(() => null)
+  // The IDD skills keep a log in .idd, untracked: it alone must not make every folder busy.
+  const status = await $.process
+    .run(['git', 'status', '--porcelain', '--', '.', ':(exclude).idd'], { cwd: root })
+    .catch(() => null)
   const isClean = status?.exitCode === 0 && status.stdout.trim() === ''
   if (!isClean || (isOwn && (await $.session.info()).state?.status !== 'idle')) return false
   let isFree = false

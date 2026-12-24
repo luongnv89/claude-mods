@@ -46,7 +46,7 @@ Titles and descriptions are never put in the prompt, since anyone can write thos
 - **In the desktop app**, it's in the sidebar. The panel uses the app's own tool for starting sessions, which isn't a documented interface, so an app update could change it. When that session finishes, the app may let the chat you pressed the button in know, and that can start a turn there.
 - **In a terminal**, it's a background session (`claude --bg`). The panel shows the `claude attach` command that opens it; `claude agents` lists them all.
 
-It works in the repo's folder when that is free: no uncommitted or untracked files, no turn running or waiting for you in this chat, and no session the panel already started there. Otherwise it gets a git worktree of its own, since the skills switch branches.
+It works in the repo's folder when that is free: no uncommitted or untracked files (IDD's own `.idd/` aside), no turn running or waiting for you in this chat, and no session the panel already started there. Otherwise it gets a git worktree of its own, since the skills switch branches.
 
 When no session can be started, the panel says why and nothing runs. In a folder Claude Code doesn't trust yet, open `claude` there once first.
 
