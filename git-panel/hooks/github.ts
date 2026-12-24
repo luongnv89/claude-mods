@@ -1,5 +1,5 @@
 // Pure half of the mod: gh's arguments, and gh's JSON turned into rows.
-import type { Issue, Label, MergeMethod, PullRequest, Repo, Tone } from '../types'
+import type { Issue, Label, MergeMethod, PullRequest, Repo, Service, Tone } from '../types'
 
 export const LIMIT = 50
 // A body can be 64 kB, and $.process.run keeps 4 MiB of what gh writes: enough of
@@ -231,6 +231,29 @@ export function fitLabels(labels: Label[], room: number): { shown: Label[]; hidd
   }
 
   return { shown, hidden: labels.length - shown.length }
+}
+
+/** Whether an address, a web page's or a git remote's in any of its forms, is on github.com. */
+export const isGitHubUrl = (url: string) =>
+  /^(?:(?:https?|ssh|git):\/\/)?(?:[^@/\s]+@)?(?:(?:www|ssh)\.)?github\.com(?::|\/)/i.test(url)
+
+/** Of `git remote -v`: any remote will do, as gh too looks past the ones that aren't on GitHub. */
+export const hasGitHubRemote = (text: string) =>
+  text.split('\n').some(line => isGitHubUrl(line.split('\t')[1] ?? ''))
+
+const SERVICES = new Map<unknown, Service>([
+  ['none', 'operational'],
+  ['minor', 'degraded'],
+  ['major', 'outage'],
+  ['critical', 'outage'],
+  ['maintenance', 'maintenance'],
+])
+
+/** Of githubstatus.com's status.json. Throws when the text isn't JSON. */
+export function parseService(json: string): Service {
+  const raw = JSON.parse(json) as { status?: { indicator?: unknown } | null } | null
+
+  return SERVICES.get(raw?.status?.indicator) ?? 'unknown'
 }
 
 export const firstLine = (text: string) =>

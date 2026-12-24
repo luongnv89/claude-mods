@@ -53,6 +53,9 @@ export type Ask = { kind: 'merge' | 'close'; number: number; head: string; at: n
 
 export type Notice = { tone: Tone; text: string }
 
+/** GitHub's own status; `unknown` when it can't be read. */
+export type Service = 'operational' | 'degraded' | 'outage' | 'maintenance' | 'unknown'
+
 export type Autopilot = { repo: string; checked: number[] }
 
 export type View = {
@@ -71,6 +74,10 @@ export type View = {
   notice: Notice | null
   /** Auto-pilot mode and the issues checked in it, for the repo at this URL; null when it's off. */
   autopilot: Autopilot | null
+  /** Whether the folder's repo is on github.com, the only host GitHub's status is for. */
+  isOnGitHub: boolean
+  /** GitHub's status and when it was asked for; null before the first answer. */
+  service: { state: Service; at: number } | null
 }
 
 declare module 'claude-code' {
