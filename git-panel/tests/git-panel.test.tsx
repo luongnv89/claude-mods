@@ -74,6 +74,7 @@ function world(on: On, w: World = {}) {
   const background: { argv: string[]; cwd?: string }[] = []
   const toasts: (string | undefined)[] = []
   const fetched: string[] = []
+  const focused: (string | undefined)[] = []
   const clock = mock.clock(on, { now: Date.parse('2026-01-03T00:00:00Z') })
   mock.env(on, { HOME: '/home/me' })
   // Played here rather than by `mock.store`, so that a test can look into it.
@@ -97,6 +98,11 @@ function world(on: On, w: World = {}) {
     const { status = 200, text } = typeof own === 'string' ? { text: JSON.stringify({ status: { indicator: own } }) } : own
 
     return { value: { status, ok: status === 200, headers: {}, text } }
+  })
+  on('ui.focus', { plugin: '*' }, (_, e) => {
+    focused.push(e.element)
+
+    return {}
   })
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
@@ -169,7 +175,7 @@ function world(on: On, w: World = {}) {
   })
   const acts = () => ran.filter(argv => ['merge', 'close'].includes(argv[2] ?? ''))
 
-  return { clock, prompts, started, background, toasts, ran, acts, kept, fetched }
+  return { clock, prompts, started, background, toasts, ran, acts, kept, fetched, focused }
 }
 
 const START = { cwd: '/work/app', surface: 'desktop', isInteractive: true } as const
@@ -1214,6 +1220,7 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     expect((await ui.find({ key: 'tab-prs' }))?.props.label).toBe('Pull requests 3')
 
     await ui.press({ key: 'clear-search' })
+    expect(w.focused).toEqual(['search-prs'])
     expect(await rowsOf(ui)).toEqual([1, 2, 3])
     expect(await fieldOf(ui, 'prs')).toBe('')
     expect(await ui.find({ key: 'clear-search' })).toBeUndefined()
@@ -1307,7 +1314,11 @@ test('another repo drops the search, and one that cannot be read keeps it', asyn
 test('a search takes back the question of a row, which it may hide', async ($, on) => {
   const w = world(on, { gh: titled() })
   const ui = await open($, w)
+  await typeIn(ui, 'prs', 'sidebar')
   await ui.press({ key: 'merge-1' })
+  // Enter on the same words hides nothing.
+  await ui.input({ key: 'search-prs', text: 'sidebar' })
+  expect(await ui.find({ key: 'confirm-merge-1' })).toBeDefined()
   await typeIn(ui, 'prs', 'links')
   await ui.press({ key: 'clear-search' })
   expect(await ui.find({ key: 'merge-1' })).toBeDefined()

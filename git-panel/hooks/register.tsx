@@ -724,7 +724,16 @@ export const register: Register = on => {
               <Text dimColor>
                 {total > 0 && `${found || 'None'} of ${total} ${noun} match`}
               </Text>
-              <Button key="clear-search" label="Clear" onPress={() => type('')} />
+              <Button
+                key="clear-search"
+                label="Clear"
+                onPress={() => {
+                  // The button goes with the words; the keyboard, if it was on it, goes to the field.
+                  void $.ui.focus({ requestId: PANE, key: `search-${tab}` }).catch(() => undefined)
+
+                  return type('')
+                }}
+              />
             </Box>
           )}
         </Box>
