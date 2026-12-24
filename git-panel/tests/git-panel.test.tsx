@@ -51,10 +51,12 @@ type World = {
   /** What earlier sessions kept, or a store that can be neither read nor written. */
   store?: Record<string, unknown> | 'locked'
   /** What `git remote -v` prints in a folder; on github.com unless told otherwise. */
-  remotes?: (cwd: string) => string
+  remotes?: (cwd: string) => string | Promise<string>
   /** What githubstatus.com answers: an indicator, a whole answer, or nothing at all. */
   service?: () => string | { status?: number; text: string } | null | Promise<string>
   isClosed?: () => boolean
+  /** The app won't open the panel. */
+  isOpenRefused?: boolean
 }
 
 const START_TOOL = 'mcp__ccd_session__start_session'
@@ -83,7 +85,7 @@ function world(on: On, w: World = {}) {
     return { value: undefined }
   })
   on('command.register', () => ({ value: { command: 'git-panel' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', () => (w.isOpenRefused ? { deny: 'not now' } : { value: { isPlaced: true } }))
   on('ui.panes', () => ({
     value: w.isClosed?.() ? [] : [{ id: 'git-panel', title: 'Git Panel', isShown: true, isFocused: false, isPlaced: true }],
   }))
@@ -131,7 +133,11 @@ function world(on: On, w: World = {}) {
     if (argv[0] === 'git') {
       const cwd = e.init?.cwd ?? ''
       if (cwd.startsWith('/broken')) return { deny: 'spawn refused' }
-      if (argv[1] === 'remote') return answer(w.remotes?.(cwd) ?? remote('git@github.com:acme/app.git'))
+      if (argv[1] === 'remote') {
+        const own = w.remotes?.(cwd) ?? remote('git@github.com:acme/app.git')
+
+        return typeof own === 'string' ? answer(own) : own.then(text => answer(text))
+      }
       if (argv[1] === 'status') {
         // IDD's log is always there; git leaves it out only when told to.
         const log = argv.includes(':(exclude).idd') ? '' : '?? .idd/\n'
@@ -1037,6 +1043,21 @@ test('a status page that is slow to answer holds up no list', async ($, on) => {
   await ui.unmount()
 })
 
+test('a refresh while the status page is still to answer does not ask it again', async ($, on) => {
+  let answer = (_: string) => {}
+  const w = world(on, { service: () => new Promise<string>(resolve => { answer = resolve }) })
+  const ui = await open($, w)
+  await ui.press({ key: 'refresh' })
+  await w.clock.settle()
+  expect(w.fetched.length).toBe(1)
+
+  answer('minor')
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Text', text: '▲ GitHub degraded' })).toBeDefined()
+  expect(w.fetched.length).toBe(1)
+  await ui.unmount()
+})
+
 test("GitHub's status keeps up while the panel is open, and is not asked for while it is closed", async ($, on) => {
   let indicator = 'none'
   let isClosed = false
@@ -1066,6 +1087,13 @@ test("a panel that did not open asks for no status", async ($, on) => {
   expect(w.fetched).toEqual([])
 })
 
+test('a panel the app refuses to open still has its lists read', async ($, on) => {
+  const w = world(on, { isOpenRefused: true, isClosed: () => true })
+  const ui = await open($, w)
+  expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+  await ui.unmount()
+})
+
 test('a repo on another host shows no status, also when the panel moves on to it', async ($, on) => {
   let isAway = false
   const w = world(on, {
@@ -1086,6 +1114,43 @@ test('a repo on another host shows no status, also when the panel moves on to it
   await w.clock.settle()
   expect(await ui.find({ type: 'Text', text: STATUS })).toBeUndefined()
   expect(w.fetched.length).toBe(asked)
+  await ui.unmount()
+})
+
+test('a folder left before git told its host does not bring its status to the next one', async ($, on) => {
+  let tell = (_: string) => {}
+  // gh is down: only git tells the host.
+  const w = world(on, {
+    cwd: '/work/slow',
+    remotes: cwd => cwd === '/work/slow'
+      ? new Promise<string>(resolve => { tell = resolve }) : remote('https://gitlab.com/acme/next.git'),
+    gh: () => ({ exitCode: 1, stderr: 'HTTP 503' }),
+  })
+  const ui = await open($, w)
+  await $.command.run({
+    command: 'git-panel', args: '/work/next',
+    origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 },
+  })
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Text', text: '/work/next' })).toBeDefined()
+
+  tell(remote('https://github.com/acme/slow'))
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Text', text: STATUS })).toBeUndefined()
+  expect(w.fetched).toEqual([])
+  await ui.unmount()
+})
+
+test('a repo that gh finds on another host shows no status, though a remote is on github.com', async ($, on) => {
+  const url = 'https://github.acme.com/acme/app'
+  const w = world(on, {
+    cwd: '/work/mirrored',
+    remotes: () => remote(url) + remote('https://github.com/acme/app', 'mirror'),
+    gh: args => args[0] === 'repo' ? { stdout: JSON.stringify({ ...REPO, url }) } : undefined,
+  })
+  const ui = await open($, w)
+  expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: STATUS })).toBeUndefined()
   await ui.unmount()
 })
 
