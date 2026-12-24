@@ -1,0 +1,10 @@
+{
+  "name": "mcc-panel",
+  "version": "0.1.0",
+  "description": "A side panel of every mcc account's Claude Code usage: 5-hour, weekly and per-model limits, live lookup and login warnings.",
+  "author": { "name": "Luong NGUYEN", "url": "https://github.com/luongnv89" },
+  "homepage": "https://github.com/luongnv89/claude-mods/tree/main/mcc-panel",
+  "repository": "https://github.com/luongnv89/claude-mods",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}

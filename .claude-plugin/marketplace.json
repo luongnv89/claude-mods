@@ -1,11 +1,18 @@
 {
   "name": "claude-mods",
-  "owner": { "name": "Luong NGUYEN" },
+  "owner": {
+    "name": "Luong NGUYEN"
+  },
   "plugins": [
     {
       "name": "git-panel",
       "source": "./git-panel",
       "description": "A side panel of the repo's open pull requests and issues: merge, close, review and resolve them with the IDD skills."
+    },
+    {
+      "name": "mcc-panel",
+      "source": "./mcc-panel",
+      "description": "A side panel of every mcc account's Claude Code usage: 5-hour, weekly and per-model limits, live lookup and login warnings."
     }
   ]
 }
