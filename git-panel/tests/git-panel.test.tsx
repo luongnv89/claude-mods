@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { excerpt, fitLabels } from '../hooks/github'
+import { excerpt, fitLabels, hasGitHubRemote } from '../hooks/github'
 import { desktopRequest } from '../hooks/launch'
 
 const PANE = {
@@ -50,11 +50,20 @@ type World = {
   status?: 'busy' | 'waiting'
   /** What earlier sessions kept, or a store that can be neither read nor written. */
   store?: Record<string, unknown> | 'locked'
+  /** What `git remote -v` prints in a folder; on github.com unless told otherwise. */
+  remotes?: (cwd: string) => string | Promise<string>
+  /** What githubstatus.com answers: an indicator, a whole answer, or nothing at all. */
+  service?: () => string | { status?: number; text: string } | null | Promise<string>
+  isClosed?: () => boolean
+  /** The app won't open the panel. */
+  isOpenRefused?: boolean
 }
 
 const START_TOOL = 'mcp__ccd_session__start_session'
 const DESKTOP = { text: 'Started session local_ab12-cd (review-12).' }
 const worktreeAsked = (e: Record<string, unknown>) => ('use_worktree' in e ? e.use_worktree : 'left to the app')
+
+const remote = (url: string, name = 'origin') => `${name}\t${url} (fetch)\n${name}\t${url} (push)\n`
 
 // Everything beneath the mod is played here: no gh, git or skill is ever run.
 function world(on: On, w: World = {}) {
@@ -63,6 +72,7 @@ function world(on: On, w: World = {}) {
   const started: Record<string, unknown>[] = []
   const background: { argv: string[]; cwd?: string }[] = []
   const toasts: (string | undefined)[] = []
+  const fetched: string[] = []
   const clock = mock.clock(on, { now: Date.parse('2026-01-03T00:00:00Z') })
   mock.env(on, { HOME: '/home/me' })
   // Played here rather than by `mock.store`, so that a test can look into it.
@@ -75,8 +85,18 @@ function world(on: On, w: World = {}) {
     return { value: undefined }
   })
   on('command.register', () => ({ value: { command: 'git-panel' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('ui.panes', () => ({ value: [{ id: 'git-panel', title: 'Git Panel', isShown: true, isFocused: false, isPlaced: true }] }))
+  on('ui.open', () => (w.isOpenRefused ? { deny: 'not now' } : { value: { isPlaced: true } }))
+  on('ui.panes', () => ({
+    value: w.isClosed?.() ? [] : [{ id: 'git-panel', title: 'Git Panel', isShown: true, isFocused: false, isPlaced: true }],
+  }))
+  on('http.fetch', async (_, e) => {
+    fetched.push(e.url)
+    const own = w.service ? await w.service() : 'none'
+    if (own === null) return { deny: 'offline' }
+    const { status = 200, text } = typeof own === 'string' ? { text: JSON.stringify({ status: { indicator: own } }) } : own
+
+    return { value: { status, ok: status === 200, headers: {}, text } }
+  })
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
 
@@ -113,6 +133,11 @@ function world(on: On, w: World = {}) {
     if (argv[0] === 'git') {
       const cwd = e.init?.cwd ?? ''
       if (cwd.startsWith('/broken')) return { deny: 'spawn refused' }
+      if (argv[1] === 'remote') {
+        const own = w.remotes?.(cwd) ?? remote('git@github.com:acme/app.git')
+
+        return typeof own === 'string' ? answer(own) : own.then(text => answer(text))
+      }
       if (argv[1] === 'status') {
         // IDD's log is always there; git leaves it out only when told to.
         const log = argv.includes(':(exclude).idd') ? '' : '?? .idd/\n'
@@ -143,10 +168,11 @@ function world(on: On, w: World = {}) {
   })
   const acts = () => ran.filter(argv => ['merge', 'close'].includes(argv[2] ?? ''))
 
-  return { clock, prompts, started, background, toasts, ran, acts, kept }
+  return { clock, prompts, started, background, toasts, ran, acts, kept, fetched }
 }
 
 const START = { cwd: '/work/app', surface: 'desktop', isInteractive: true } as const
+const STATUS = /GitHub (?:operational|degraded|outage|maintenance|status)/
 
 for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
   test(`lists, merges and closes on ${surface}`, async ($, on) => {
@@ -420,6 +446,8 @@ test('outside a repo it says so, and /git-panel <folder> points it at one', asyn
   await w.clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /Not a git repository/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: STATUS })).toBeUndefined()
+  expect(w.fetched).toEqual([])
 
   await $.command.run({
     command: 'git-panel', args: '~/code/app',
@@ -547,6 +575,8 @@ test('git that cannot run is not taken for a folder without a repo', async ($, o
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /Couldn't run git in \/broken/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Not a git repository/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: STATUS })).toBeUndefined()
+  expect(w.fetched).toEqual([])
   await ui.unmount()
 })
 
@@ -962,4 +992,197 @@ test('when the choice can be neither read nor kept, the panel still opens and sw
   await ui.press({ key: 'tab-issues' })
   expect(await chosenTab(ui)).toBe('issues')
   await ui.unmount()
+})
+
+for (const [indicator, says, color] of [
+  ['none', '● GitHub operational', 'success'],
+  ['minor', '▲ GitHub degraded', 'warning'],
+  ['major', '✕ GitHub outage', 'error'],
+  ['critical', '✕ GitHub outage', 'error'],
+  ['maintenance', '◆ GitHub maintenance', 'suggestion'],
+] as const) {
+  test(`with GitHub's indicator at ${indicator}, the header says ${says}`, async ($, on) => {
+    const w = world(on, { service: () => indicator })
+    const ui = await open($, w)
+    expect((await ui.find({ type: 'Text', text: says }))?.props.color).toBe(color)
+    expect(w.fetched).toEqual(['https://www.githubstatus.com/api/v2/status.json'])
+    await ui.unmount()
+  })
+}
+
+for (const [why, service] of [
+  ['no answer', null],
+  ['a server error', { status: 503, text: '{"status":{"indicator":"none"}}' }],
+  ['an answer that is not JSON', { text: '<html>' }],
+  ['an answer without a status', { text: 'null' }],
+  ['an indicator nobody knows', '__proto__'],
+] as const) {
+  test(`with ${why}, GitHub's status is unknown and the lists still show`, async ($, on) => {
+    const w = world(on, { service: () => service })
+    const ui = await open($, w)
+    expect(await ui.find({ type: 'Text', text: '? GitHub status unknown' })).toBeDefined()
+    expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+    await ui.unmount()
+  })
+}
+
+test("GitHub's status shows when the repo can't be read", async ($, on) => {
+  const w = world(on, { service: () => 'critical', gh: () => ({ exitCode: 1, stderr: 'HTTP 503' }) })
+  const ui = await open($, w)
+  expect(await ui.find({ type: 'Text', text: /HTTP 503/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '✕ GitHub outage' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a status page that is slow to answer holds up no list', async ($, on) => {
+  let answer = (_: string) => {}
+  const w = world(on, { service: () => new Promise<string>(resolve => { answer = resolve }) })
+  const ui = await open($, w)
+  expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'GitHub status…' })).toBeDefined()
+  answer('minor')
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Text', text: '▲ GitHub degraded' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a refresh while the status page is still to answer does not ask it again', async ($, on) => {
+  let answer = (_: string) => {}
+  const w = world(on, { service: () => new Promise<string>(resolve => { answer = resolve }) })
+  const ui = await open($, w)
+  await ui.press({ key: 'refresh' })
+  await w.clock.settle()
+  expect(w.fetched.length).toBe(1)
+
+  answer('minor')
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Text', text: '▲ GitHub degraded' })).toBeDefined()
+  expect(w.fetched.length).toBe(1)
+  await ui.unmount()
+})
+
+test("GitHub's status keeps up while the panel is open, and is not asked for while it is closed", async ($, on) => {
+  let indicator = 'none'
+  let isClosed = false
+  const w = world(on, { service: () => indicator, isClosed: () => isClosed })
+  const ui = await open($, w)
+  // Refreshing at once asks for nothing more.
+  await ui.press({ key: 'refresh' })
+  expect(w.fetched.length).toBe(1)
+
+  indicator = 'major'
+  await w.clock.advance(120_000)
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Text', text: '✕ GitHub outage' })).toBeDefined()
+  expect(w.fetched.length).toBe(2)
+
+  isClosed = true
+  await w.clock.advance(600_000)
+  await w.clock.settle()
+  expect(w.fetched.length).toBe(2)
+  await ui.unmount()
+})
+
+test("a panel that did not open asks for no status", async ($, on) => {
+  const w = world(on, { isClosed: () => true })
+  await $.session.start(START)
+  await w.clock.settle()
+  expect(w.fetched).toEqual([])
+})
+
+test('a panel the app refuses to open still has its lists read', async ($, on) => {
+  const w = world(on, { isOpenRefused: true, isClosed: () => true })
+  const ui = await open($, w)
+  expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a repo on another host shows no status, also when the panel moves on to it', async ($, on) => {
+  let isAway = false
+  const w = world(on, {
+    remotes: cwd => remote(cwd === '/work/app' ? 'https://github.com/acme/app' : 'https://gitlab.com/acme/app.git'),
+    gh: args => isAway && args[0] === 'repo' ? { exitCode: 1, stderr: 'none of the git remotes point to a known GitHub host' } : undefined,
+  })
+  const ui = await open($, w)
+  expect(await ui.find({ type: 'Text', text: STATUS })).toBeDefined()
+
+  isAway = true
+  await w.clock.advance(120_000)
+  const asked = w.fetched.length
+  await $.command.run({
+    command: 'git-panel', args: '/work/lab',
+    origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 },
+  })
+  await w.clock.advance(120_000)
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Text', text: STATUS })).toBeUndefined()
+  expect(w.fetched.length).toBe(asked)
+  await ui.unmount()
+})
+
+test('a folder left before git told its host does not bring its status to the next one', async ($, on) => {
+  let tell = (_: string) => {}
+  // gh is down: only git tells the host.
+  const w = world(on, {
+    cwd: '/work/slow',
+    remotes: cwd => cwd === '/work/slow'
+      ? new Promise<string>(resolve => { tell = resolve }) : remote('https://gitlab.com/acme/next.git'),
+    gh: () => ({ exitCode: 1, stderr: 'HTTP 503' }),
+  })
+  const ui = await open($, w)
+  await $.command.run({
+    command: 'git-panel', args: '/work/next',
+    origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 },
+  })
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Text', text: '/work/next' })).toBeDefined()
+
+  tell(remote('https://github.com/acme/slow'))
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Text', text: STATUS })).toBeUndefined()
+  expect(w.fetched).toEqual([])
+  await ui.unmount()
+})
+
+test('a repo that gh finds on another host shows no status, though a remote is on github.com', async ($, on) => {
+  const url = 'https://github.acme.com/acme/app'
+  const w = world(on, {
+    cwd: '/work/mirrored',
+    remotes: () => remote(url) + remote('https://github.com/acme/app', 'mirror'),
+    gh: args => args[0] === 'repo' ? { stdout: JSON.stringify({ ...REPO, url }) } : undefined,
+  })
+  const ui = await open($, w)
+  expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: STATUS })).toBeUndefined()
+  await ui.unmount()
+})
+
+test("behind an ssh alias, gh tells that the repo is on GitHub, and that outlives gh's failing", async ($, on) => {
+  let isDown = false
+  const w = world(on, {
+    cwd: '/work/alias',
+    remotes: () => remote('git@work:acme/app.git'),
+    gh: () => isDown ? { exitCode: 1, stderr: 'HTTP 503' } : undefined,
+  })
+  const ui = await open($, w)
+  expect(await ui.find({ type: 'Text', text: '● GitHub operational' })).toBeDefined()
+  isDown = true
+  await w.clock.advance(120_000)
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Text', text: /HTTP 503/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '● GitHub operational' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('github.com is told from its look-alikes in any form of remote', () => {
+  for (const url of [
+    'git@github.com:acme/app.git', 'https://github.com/acme/app', 'https://me:token@github.com/acme/app',
+    'ssh://git@ssh.github.com:443/acme/app.git', 'github.com:acme/app',
+  ]) expect([url, hasGitHubRemote(remote(url))]).toEqual([url, true])
+  for (const url of [
+    'git@gitlab.com:acme/app.git', 'https://github.acme.com/acme/app', 'https://github.com.evil.io/acme/app',
+    'https://gitlab.com/github.com/app', '/work/github.com/app', 'git@notgithub.com:acme/app',
+  ]) expect([url, hasGitHubRemote(remote(url))]).toEqual([url, false])
+  expect(hasGitHubRemote(remote('git@gitlab.com:acme/app.git') + remote('https://github.com/acme/app', 'mirror'))).toBe(true)
+  expect(hasGitHubRemote('')).toBe(false)
 })

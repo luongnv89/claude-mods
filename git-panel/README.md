@@ -4,6 +4,7 @@ The open pull requests and issues of the repo you're in, in a panel beside your 
 
 ```text
 acme/app                             [ Refresh ]
+● GitHub operational
 
 [ Pull requests 3 ] [ Issues 8 ]
 
@@ -35,6 +36,18 @@ The panel opens when a session starts, on the list you chose last in any session
 | `/git-panel .` | Goes back to the session's own folder |
 
 While the panel has the keyboard, `1` and `2` switch tabs, `r` refreshes, and on the issues `p` turns Auto-pilot on or off and `s` starts it. The lists hold up to 50 pull requests and 50 issues. They refresh every 2 minutes, after each turn, and when you press **Refresh**.
+
+For a repo on github.com, the line under its name is GitHub's own status, from [githubstatus.com](https://www.githubstatus.com), so that an outage isn't mistaken for a problem with the repo:
+
+| Status | Means |
+| --- | --- |
+| `● GitHub operational` | All is well |
+| `▲ GitHub degraded` | A minor problem |
+| `✕ GitHub outage` | GitHub is down, in part or whole |
+| `◆ GitHub maintenance` | Maintenance is under way |
+| `? GitHub status unknown` | The status couldn't be read; the rest of the panel works as before |
+
+It stays when the repo itself can't be read. The panel asks `www.githubstatus.com` for it when it refreshes, at most once a minute, and never while it's closed. A repo on another host, GitHub Enterprise included, shows no status.
 
 Each row links to its page on GitHub, and shows one line of its description, as plain text, and the time since its last update.
 

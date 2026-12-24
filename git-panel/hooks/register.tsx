@@ -1,10 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Ask, Issue, Listing, Notice, PullRequest, Repo, View } from '../types'
+import type { Ask, Issue, Listing, Notice, PullRequest, Repo, Service, View } from '../types'
 import {
   ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS,
-  age, closeArgs, firstLine, fitLabels, mergeArgs, parseIssues, parsePrs, parseRepo, prStateArgs,
+  age, closeArgs, firstLine, fitLabels, hasGitHubRemote, isGitHubUrl, mergeArgs, parseIssues, parsePrs, parseRepo,
+  parseService, prStateArgs,
 } from './github'
 import {
   DISMISS_TOOL, START_TOOL, WORK,
@@ -16,6 +17,9 @@ import type { Job } from './launch'
 const PANE = 'git-panel'
 const TITLE = 'Git Panel'
 const REFRESH_MS = 120_000
+const SERVICE_URL = 'https://www.githubstatus.com/api/v2/status.json'
+// A refresh also follows every turn: GitHub's status is asked for at most this often.
+const SERVICE_MS = 60_000
 // A second press sooner than this is a double click, not an answer.
 const DOUBLE_CLICK_MS = 400
 // Long enough to read where the new session is.
@@ -27,12 +31,21 @@ const COLOR = { good: 'success', wait: 'warning', bad: 'error', held: 'inactive'
 // One shape for each state, so that it reads without color too.
 const MARK = { good: '✓', wait: '◷', bad: '✗', held: '◌', none: '○' } as const
 
+const SERVICES: Record<Service, { mark: string; word: string; color: string }> = {
+  operational: { mark: '●', word: 'operational', color: 'success' },
+  degraded: { mark: '▲', word: 'degraded', color: 'warning' },
+  outage: { mark: '✕', word: 'outage', color: 'error' },
+  maintenance: { mark: '◆', word: 'maintenance', color: 'suggestion' },
+  unknown: { mark: '?', word: 'status unknown', color: 'inactive' },
+}
+
 const EMPTY_VIEW: View = {
   tab: 'prs', folder: null, isLoading: false, ask: null, busy: null,
   starting: [], results: {}, occupied: [], notice: null, autopilot: null,
+  isOnGitHub: false, service: null,
 }
 const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-3' })
-const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-4' })
+const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-5' })
 
 type $ = EngineInterface
 type Ran = { ok: boolean; stdout: string; reason: string }
@@ -116,12 +129,49 @@ async function fetchListing($: $, folder: string | null): Promise<Listing> {
   }
 }
 
+// What gh said of each folder's repo. A remote can hide github.com behind an ssh
+// alias, and gh can't tell once GitHub is down.
+const onGitHub = new Map<string, boolean>()
+
+async function isOnGitHub($: $, folder: string | null): Promise<boolean> {
+  const root = await rootOf($, folder ?? (await $.session.cwd()))
+  if (root === null) return false
+  const known = onGitHub.get(root)
+  if (known !== undefined) return known
+  const ran = await $.process.run(['git', 'remote', '-v'], { cwd: root })
+
+  return ran.exitCode === 0 && hasGitHubRemote(ran.stdout)
+}
+
+let isReadingService = false
+/** Reads GitHub's own status for refresh number `mine`, apart from the lists: gh can hang for long in an outage. */
+async function readService($: $, folder: string | null, mine: number) {
+  const isShown = await isOnGitHub($, folder).catch(() => false)
+  if (mine !== newest) return
+  await patch($, { isOnGitHub: isShown })
+  if (!isShown || !(await isOpen($))) return
+  const { service } = await read($, view)
+  const at = await $.clock.now()
+  if (isReadingService || (service && at - service.at < SERVICE_MS)) return
+  isReadingService = true
+  try {
+    const state = await $.http
+      .fetch(SERVICE_URL, { timeoutMs: 10_000 })
+      .then((answer): Service => (answer.ok ? parseService(answer.text) : 'unknown'))
+      .catch((): Service => 'unknown')
+    await patch($, { service: { state, at } })
+  } finally {
+    isReadingService = false
+  }
+}
+
 // The newest refresh wins: one that began before a merge can't bring its row back.
 let newest = 0
 async function refresh($: $) {
   const mine = ++newest
   await patch($, { isLoading: true })
   const { folder } = await read($, view)
+  void readService($, folder, mine)
   const next = await fetchListing($, folder).catch(async (error): Promise<Listing> => ({
     root: folder ?? '', repo: null, prs: [], issues: [],
     error: reasonOf(error), prsError: null, issuesError: null, fetchedAt: await $.clock.now(),
@@ -129,6 +179,11 @@ async function refresh($: $) {
   if (mine !== newest) return
   await update($, listing, () => next)
   await update($, view, now => ({ ...now, isLoading: false, autopilot: afterRefresh(now.autopilot, next) }))
+  if (!next.repo) return
+  const isThere = isGitHubUrl(next.repo.url)
+  if (onGitHub.get(next.root) === isThere) return
+  onGitHub.set(next.root, isThere)
+  void readService($, folder, mine)
 }
 
 const isOpen = async ($: $) => (await $.ui.panes()).some(pane => pane.id === PANE)
@@ -377,8 +432,8 @@ export const register: Register = on => {
     await patch($, {
       tab: await lastTab($), isLoading: false, ask: null, busy: null, starting: [], results: {}, notice: null,
     })
-    void openPane($)
-    void refresh($)
+    // Once it's open: GitHub's status isn't asked for while the panel is closed.
+    void openPane($).catch(() => undefined).then(() => refresh($))
     $.clock.every(REFRESH_MS, async () => {
       if (await isOpen($)) await refresh($)
     })
@@ -621,26 +676,32 @@ export const register: Register = on => {
       )
     }
 
+    const service = now.service && SERVICES[now.service.state]
     const rows = now.tab === 'prs' ? (list?.prs ?? []) : (list?.issues ?? [])
     const rowsError = now.tab === 'prs' ? list?.prsError : list?.issuesError
     const noun = now.tab === 'prs' ? 'pull requests' : 'issues'
 
     return (
       <Box flexDirection="column" gap="md">
-        <Box justifyContent="space-between" alignItems="center" gap="sm">
-          {list?.repo
-            ? <Link href={list.repo.url} label={list.repo.name} />
-            : <Text dimColor wrap="truncate-start">{list?.root ?? 'Reading the repo…'}</Text>}
-          <Button
-            key="refresh"
-            label={now.isLoading ? 'Refreshing…' : 'Refresh'}
-            hotkey="r"
-            dimColor
-            onPress={async () => {
-              await patch($, { ask: null, notice: null })
-              await refresh($)
-            }}
-          />
+        <Box flexDirection="column">
+          <Box justifyContent="space-between" alignItems="center" gap="sm">
+            {list?.repo
+              ? <Link href={list.repo.url} label={list.repo.name} />
+              : <Text dimColor wrap="truncate-start">{list?.root ?? 'Reading the repo…'}</Text>}
+            <Button
+              key="refresh"
+              label={now.isLoading ? 'Refreshing…' : 'Refresh'}
+              hotkey="r"
+              dimColor
+              onPress={async () => {
+                await patch($, { ask: null, notice: null })
+                await refresh($)
+              }}
+            />
+          </Box>
+          {now.isOnGitHub && (service
+            ? <Text color={service.color}>{service.mark} GitHub {service.word}</Text>
+            : <Text dimColor>GitHub status…</Text>)}
         </Box>
 
         {list?.error != null && (
