@@ -1,11 +1,13 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Ask, Issue, Listing, PullRequest, Tone, View } from '../types'
+import type { Ask, Issue, Listing, Notice, PullRequest, Repo, View } from '../types'
 import {
   ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS,
   age, closeArgs, firstLine, fitLabels, mergeArgs, parseIssues, parsePrs, parseRepo, prStateArgs,
 } from './github'
+import { START_TOOL, WORK, backgroundArgs, backgroundId, desktopId, desktopRequest } from './launch'
+import type { Job } from './launch'
 
 const PANE = 'git-panel'
 const TITLE = 'Git Panel'
@@ -18,17 +20,17 @@ const COLOR = { good: 'success', wait: 'warning', bad: 'error', held: 'inactive'
 const MARK = { good: '✓', wait: '◷', bad: '✗', held: '◌', none: '○' } as const
 
 const EMPTY_VIEW: View = {
-  tab: 'prs', folder: null, isLoading: false, ask: null, busy: null, started: [], notice: null,
+  tab: 'prs', folder: null, isLoading: false, ask: null, busy: null,
+  starting: [], results: {}, occupied: [], notice: null,
 }
 const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-2' })
-const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-1' })
+const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-3' })
 
 type $ = EngineInterface
 type Ran = { ok: boolean; stdout: string; reason: string }
 
 const reasonOf = (error: unknown) => firstLine(error instanceof Error ? error.message : String(error))
 const patch = ($: $, change: Partial<View>) => update($, view, now => ({ ...now, ...change }))
-const say = ($: $, tone: Tone, text: string) => patch($, { notice: { tone, text } })
 
 // An app-launched session may not have Homebrew on its PATH. Found once, by a
 // harmless call, so that no merge is ever tried twice under two names.
@@ -180,54 +182,102 @@ async function close($: $, number: number) {
   await refresh($)
 }
 
-const WORK = {
-  review: { skill: 'issue-pr-review', what: 'pull request' },
-  resolve: { skill: 'issue-resolver', what: 'issue' },
-} as const
+/**
+ * Whether a new session may work in the folder itself: it holds no uncommitted
+ * change and nobody is at work in it. The skills switch branches, so a second
+ * session there would pull the files from under the first.
+ */
+async function claimFolder($: $, root: string, isChatHere: boolean): Promise<boolean> {
+  // The IDD skills keep a log in .idd, untracked: it alone must not make every folder busy.
+  const status = await $.process
+    .run(['git', 'status', '--porcelain', '--', '.', ':(exclude).idd'], { cwd: root })
+    .catch(() => null)
+  const isClean = status?.exitCode === 0 && status.stdout.trim() === ''
+  if (!isClean || (isChatHere && (await $.session.info()).state?.status !== 'idle')) return false
+  let isFree = false
+  await update($, view, now => {
+    isFree = !now.occupied.includes(root)
 
-// Skill runs whose turn has begun: the end of that turn frees their buttons.
-let running: string[] = []
-const free = ($: $, keys: readonly string[]) =>
-  update($, view, now => ({ ...now, started: now.started.filter(one => !keys.includes(one)) }))
+    return isFree ? { ...now, occupied: [...now.occupied, root] } : now
+  })
 
-/** Hands the number, and nothing anyone wrote in it, to the IDD skill. */
-async function start($: $, kind: keyof typeof WORK, number: number) {
-  const { skill, what } = WORK[kind]
-  const key = `${kind}-${number}`
+  return isFree
+}
+
+/**
+ * Starts the session and answers how to get to it; throws the reason when none
+ * started. `isOwn`: the app starts there when no folder is named.
+ */
+async function launch($: $, job: Job, isInPlace: boolean, isOwn: boolean): Promise<string> {
+  if ((await $.tool.list()).some(tool => tool.name === START_TOOL)) {
+    const ran = await $.tool.call(desktopRequest(job, isInPlace, isOwn ? undefined : job.root))
+    if (ran.deny !== undefined) throw new Error(ran.deny)
+    if (ran.isError || !desktopId(ran.text ?? '')) throw new Error(firstLine(ran.text ?? '') || 'the app gave no reason')
+
+    return 'Open it from the sidebar.'
+  }
+  const ran = await $.process.run(backgroundArgs(job, isInPlace, await $.clock.now()), { cwd: job.root, timeoutMs: 60_000 })
+  const id = backgroundId(ran.stdout)
+  if (ran.exitCode !== 0 || !id) {
+    throw new Error(firstLine(ran.stderr) || firstLine(ran.stdout) || `claude exited with ${ran.exitCode}`)
+  }
+
+  return `Open it with: claude attach ${id}`
+}
+
+/** One item of one repo: another repo, shown later, can have the same number. */
+const keyOf = (repo: Repo, kind: Job['kind'], number: number) => `${repo.url} ${kind}-${number}`
+
+/**
+ * Runs the IDD skill in a new session, and sends this chat no prompt. The desktop
+ * app may itself tell this chat when that session ends: its tool can't turn that off.
+ */
+async function start($: $, kind: Job['kind'], number: number) {
+  const { skill, verb } = WORK[kind]
+  const list = await read($, listing)
+  if (!list?.repo) {
+    // No row is left to say it in.
+    return void (await patch($, {
+      ask: null, notice: { tone: 'bad', text: `No session started for #${number}: the repo is no longer listed` },
+    }))
+  }
+  const { repo, root } = list
+  const key = keyOf(repo, kind, number)
   let isMine = false
   await update($, view, now => {
-    isMine = !now.started.includes(key)
+    isMine = !now.starting.includes(key)
 
-    return isMine ? { ...now, ask: null, started: [...now.started, key] } : now
+    return isMine ? { ...now, ask: null, notice: null, starting: [...now.starting, key] } : now
   })
   if (!isMine) return
 
+  let claimed: string | null = null
+  let result: Notice
   try {
     const commands = await $.command.list()
     const command = commands.find(one => one.name === skill) ?? commands.find(one => one.name.endsWith(`:${skill}`))
-    const list = await read($, listing)
-    if (!command || !list?.repo) {
-      await free($, [key])
+    if (!command) throw new Error(`the ${skill} skill isn't installed. Get the IDD skills at ${IDD_URL}`)
 
-      return void (await say($, 'bad', command
-        ? `Can't start on #${number}: the repo is no longer listed.`
-        : `The ${skill} skill isn't installed. Get the IDD skills at ${IDD_URL}`))
-    }
-    const isBusy = (await $.session.info()).state?.status === 'busy'
-    await say($, 'good', isBusy
-      ? `Queued ${command.name} on #${number}: it starts when the current turn ends.`
-      : `Started ${command.name} on #${number} in this chat.`)
-    // Not $.command.run: only a prompt with `consent` counts as the person's own
-    // request, which the skill's commits and pushes are judged by.
-    await $.prompt.submit({
-      text: `Use the ${command.name} skill on ${what} #${number} of ${list.repo.name}, checked out at ${list.root}.`,
-      consent: `Pressed ${kind === 'review' ? 'Review' : 'Resolve'} on #${number} in the Git Panel`,
-    })
-    running.push(key)
+    // A shell `cd` moves the chat's cwd, but not its project, where the app starts a session.
+    const [project, shell] = await Promise.all([
+      $.session.root().then(folder => rootOf($, folder)).catch(() => null),
+      $.session.cwd().then(folder => rootOf($, folder)).catch(() => null),
+    ])
+    const isOwn = root === project
+    if (await claimFolder($, root, isOwn || root === shell)) claimed = root
+    const how = await launch($, { kind, number, command: command.name, repo, root }, claimed !== null, isOwn)
+    claimed = null
+    result = { tone: 'good', text: `${verb} of #${number} started in a new session. ${how}` }
   } catch (error) {
-    await free($, [key])
-    await say($, 'bad', `Couldn't start ${skill} on #${number}: ${reasonOf(error)}`)
+    result = { tone: 'bad', text: `No session started for #${number}: ${reasonOf(error)}` }
   }
+  await update($, view, now => ({
+    ...now,
+    starting: now.starting.filter(one => one !== key),
+    results: { ...now.results, [key]: result },
+    // Claimed for a session that never came to be.
+    occupied: now.occupied.filter(one => one !== claimed),
+  }))
 }
 
 export const register: Register = on => {
@@ -239,7 +289,7 @@ export const register: Register = on => {
       immediate: true,
     })
     // What was running under an earlier copy of this module is gone with it.
-    await patch($, { isLoading: false, ask: null, busy: null, started: [], notice: null })
+    await patch($, { isLoading: false, ask: null, busy: null, starting: [], results: {}, notice: null })
     void openPane($)
     void refresh($)
     $.clock.every(REFRESH_MS, async () => {
@@ -263,12 +313,7 @@ export const register: Register = on => {
 
   // A finished turn may have opened, merged or closed something.
   on('turn.complete', async ($, e, next) => {
-    if (e.agentId === undefined) {
-      const done = running
-      running = []
-      if (done.length > 0) await free($, done)
-      if (await isOpen($)) void refresh($)
-    }
+    if (e.agentId === undefined && (await isOpen($))) void refresh($)
 
     return next(e)
   })
@@ -326,17 +371,26 @@ export const register: Register = on => {
       )
     }
 
-    const work = (kind: keyof typeof WORK, number: number, isPrimary: boolean) =>
-      now.started.includes(`${kind}-${number}`) ? (
-        <Text dimColor>{kind === 'review' ? 'Reviewing' : 'Resolving'}…</Text>
+    const isStarting = (kind: Job['kind'], number: number) =>
+      list?.repo != null && now.starting.includes(keyOf(list.repo, kind, number))
+
+    const work = (kind: Job['kind'], number: number, isPrimary: boolean) =>
+      isStarting(kind, number) ? (
+        <Text dimColor>Starting…</Text>
       ) : (
         <Button
           key={`${kind}-${number}`}
-          label={kind === 'review' ? 'Review' : 'Resolve'}
+          label={WORK[kind].verb}
           variant={isPrimary ? 'primary' : 'secondary'}
           onPress={() => start($, kind, number)}
         />
       )
+
+    const outcome = (kind: Job['kind'], number: number) => {
+      const result = list?.repo && now.results[keyOf(list.repo, kind, number)]
+
+      return result && !isStarting(kind, number) && <Text color={COLOR[result.tone]}>{result.text}</Text>
+    }
 
     const heading = (item: PullRequest | Issue) => (
       <Box gap="sm">
@@ -368,6 +422,7 @@ export const register: Register = on => {
               {list?.repo?.deletesBranch ? ' GitHub then deletes the branch.' : ' the branch is kept.'}
             </Text>
           )}
+          {outcome('review', pr.number)}
         </Box>
       )
     }
@@ -407,6 +462,7 @@ export const register: Register = on => {
             {!isAsking && work('resolve', issue.number, true)}
           </Box>
           {isAsking && <Text color="warning">Closes it for everyone, without resolving it.</Text>}
+          {outcome('resolve', issue.number)}
         </Box>
       )
     }
