@@ -25,7 +25,7 @@ It needs:
 
 ## Use
 
-The panel opens when a session starts. If you closed it, `/git-panel` opens it again.
+The panel opens when a session starts, on the list you chose last in any session: pull requests or issues. If you closed it, `/git-panel` opens it again.
 
 | Command | Does |
 | --- | --- |

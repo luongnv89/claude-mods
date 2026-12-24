@@ -44,6 +44,8 @@ type World = {
   claude?: { exitCode?: number; stdout?: string; stderr?: string }
   isDirty?: boolean
   status?: 'busy' | 'waiting'
+  /** What earlier sessions kept, or a store that can be neither read nor written. */
+  store?: Record<string, unknown> | 'locked'
 }
 
 const START_TOOL = 'mcp__ccd_session__start_session'
@@ -59,6 +61,15 @@ function world(on: On, w: World = {}) {
   const toasts: (string | undefined)[] = []
   const clock = mock.clock(on, { now: Date.parse('2026-01-03T00:00:00Z') })
   mock.env(on, { HOME: '/home/me' })
+  // Played here rather than by `mock.store`, so that a test can look into it.
+  const kept = new Map(Object.entries(w.store === 'locked' ? {} : (w.store ?? {})))
+  on('store.get', (_, e) => (w.store === 'locked' ? { deny: 'locked' } : { value: kept.get(e.key) }))
+  on('store.set', (_, e) => {
+    if (w.store === 'locked') return { deny: 'locked' }
+    kept.set(e.key, e.value)
+
+    return { value: undefined }
+  })
   on('command.register', () => ({ value: { command: 'git-panel' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.panes', () => ({ value: [{ id: 'git-panel', title: 'Git Panel', isShown: true, isFocused: false, isPlaced: true }] }))
@@ -128,7 +139,7 @@ function world(on: On, w: World = {}) {
   })
   const acts = () => ran.filter(argv => ['merge', 'close'].includes(argv[2] ?? ''))
 
-  return { clock, prompts, started, background, toasts, ran, acts }
+  return { clock, prompts, started, background, toasts, ran, acts, kept }
 }
 
 const START = { cwd: '/work/app', surface: 'desktop', isInteractive: true } as const
@@ -769,3 +780,48 @@ for (const [how, more, surface, text] of [
     await ui.unmount()
   })
 }
+
+const chosenTab = async (ui: Awaited<ReturnType<typeof open>>) => {
+  const [prs, issues] = [await ui.find({ key: 'merge-12' }), await ui.find({ key: 'resolve-7' })]
+
+  return prs && !issues ? 'prs' : issues && !prs ? 'issues' : 'neither'
+}
+
+for (const [name, store, tab] of [
+  ['Issues chosen last', { tab: 'issues' }, 'issues'],
+  ['Pull requests chosen last', { tab: 'prs' }, 'prs'],
+  ['nothing chosen before', {}, 'prs'],
+  ['something unknown kept', { tab: 'commits' }, 'prs'],
+] as const) {
+  test(`with ${name}, a new session opens on ${tab}`, async ($, on) => {
+    const ui = await open($, world(on, { store }))
+
+    expect(await chosenTab(ui)).toBe(tab)
+    await ui.unmount()
+  })
+}
+
+test('the list chosen last is kept for the next session', async ($, on) => {
+  const w = world(on)
+  const ui = await open($, w)
+  await ui.press({ key: 'tab-issues' })
+  expect(w.kept.get('tab')).toBe('issues')
+
+  await ui.press({ key: 'tab-prs' })
+  expect(w.kept.get('tab')).toBe('prs')
+
+  // Another session chose since: the list already shown here counts when pressed.
+  w.kept.set('tab', 'issues')
+  await ui.press({ key: 'tab-prs' })
+  expect(w.kept.get('tab')).toBe('prs')
+  await ui.unmount()
+})
+
+test('when the choice can be neither read nor kept, the panel still opens and switches', async ($, on) => {
+  const ui = await open($, world(on, { store: 'locked' }))
+  expect(await chosenTab(ui)).toBe('prs')
+
+  await ui.press({ key: 'tab-issues' })
+  expect(await chosenTab(ui)).toBe('issues')
+  await ui.unmount()
+})
