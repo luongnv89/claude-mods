@@ -379,7 +379,7 @@ export const register: Register = on => {
       return (
         <Box gap="sm">
           <Box flexShrink={1}>
-            <Text wrap="truncate-end">
+            <Text wrap="truncate-end" maxLines={1}>
               {shown.map((label, i) => (
                 <Text>
                   {i ? '  ' : ''}<Text color={label.color ?? COLOR.none}>●</Text> {label.name}

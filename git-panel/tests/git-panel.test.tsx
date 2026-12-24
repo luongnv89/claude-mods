@@ -311,4 +311,5 @@ test('a line of labels keeps room for the count', () => {
   expect(names(['aaaa', 'bbbb'], 1)).toEqual(['aaaa', 1])
   expect(names(['a label of nineteen', 'b'], 80)).toEqual(['a label of ninete…', 'b', 0])
   expect(names(['漢字漢字', 'b'], 14)).toEqual(['漢字漢字', 1])
+  expect(names(['𠀀𠀀𠀀𠀀', 'b'], 14)).toEqual(['𠀀𠀀𠀀𠀀', 1])
 })
