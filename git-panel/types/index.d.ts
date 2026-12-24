@@ -23,6 +23,8 @@ export type PullRequest = {
   updatedAt: string
   state: string
   tone: Tone
+  /** The addresses of the issues that merging it closes; null when GitHub didn't tell. */
+  closes: string[] | null
 }
 
 /** `color` is GitHub's, as `#d73a4a`; null when it gave none. */
@@ -65,8 +67,22 @@ export type Service = 'operational' | 'degraded' | 'outage' | 'maintenance' | 'u
 
 export type Autopilot = { repo: string; checked: number[] }
 
-/** What is typed in each list's search field, as typed, for the repo at this URL. */
-export type Search = { repo: string; prs: string; issues: string }
+/** How long ago a row was opened: at most a day, a week or a month, or longer than that. */
+export type Opened = 'any' | 'day' | 'week' | 'month' | 'older'
+
+/** Which rows of a list to draw. Each filter is `any` when it's off. */
+export type Narrowing = {
+  /** What is in the search field, as typed. */
+  text: string
+  /** `none` for the rows without a label, or a label's name after a `=`. */
+  label: string
+  opened: Opened
+  /** A pull request's state, as its row says it. For issues, whether a listed pull request closes them: `yes` or `no`. */
+  status: string
+}
+
+/** What narrows each list, for the repo at this URL. */
+export type Search = { repo: string; prs: Narrowing; issues: Narrowing }
 
 /** What a list is sorted by; `newest` is the usual order, GitHub's own. */
 export type Order = 'newest' | 'oldest' | 'az' | 'za' | 'label' | 'status'
@@ -87,7 +103,7 @@ export type View = {
   notice: Notice | null
   /** Auto-pilot mode and the issues checked in it, for the repo at this URL; null when it's off. */
   autopilot: Autopilot | null
-  /** Null until something is typed, and again once another repo is shown. */
+  /** Null until something is typed or filtered, and again once another repo is shown. */
   search: Search | null
   /** Each list's own, whichever repo is shown. */
   order: { prs: Order; issues: Order }

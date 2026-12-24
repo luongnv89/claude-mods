@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Ask, Issue, Listing, Notice, Order, PullRequest, Repo, Row, Service, View } from '../types'
+import type { Ask, Issue, Listing, Narrowing, Notice, Opened, Order, PullRequest, Repo, Row, Service, View } from '../types'
 import {
-  ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS,
-  age, closeArgs, firstLine, fitLabels, hasGitHubRemote, isGitHubUrl, mergeArgs, parseIssues, parsePrs, parseRepo,
-  parseService, prStateArgs,
+  CLOSES_ARGS, ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS, STATES,
+  age, closeArgs, firstLine, fitLabels, hasGitHubRemote, isGitHubUrl, mergeArgs, parseCloses, parseIssues, parsePrs,
+  parseRepo, parseService, prStateArgs, shorten,
 } from './github'
 import {
   DISMISS_TOOL, START_TOOL, WORK,
@@ -13,7 +13,7 @@ import {
   proposalRequest, refsOf,
 } from './launch'
 import type { Job } from './launch'
-import { isOrder, searchAfter, searchOf, sortLabels, visibleRows } from './rows'
+import { ALL, closersOf, isOpened, isOrder, passes, searchAfter, searchOf, sortLabels, visibleRows } from './rows'
 
 const PANE = 'git-panel'
 const TITLE = 'Git Panel'
@@ -49,13 +49,28 @@ const ORDERS: { value: Order; label: string }[] = [
   { value: 'status', label: 'Status' },
 ]
 
+const ANY = { value: 'any', label: 'Any' }
+const OPENED: { value: Opened; label: string }[] = [
+  { value: 'any', label: 'Any' },
+  { value: 'day', label: 'Last 24 hours' },
+  { value: 'week', label: 'Last 7 days' },
+  { value: 'month', label: 'Last 30 days' },
+  { value: 'older', label: 'Over 30 days ago' },
+]
+const STATUSES = {
+  prs: { label: 'Status', options: [ANY, ...STATES.map(value => ({ value }))] },
+  // Not called a status: sorted by that, issues go by whether they're assigned.
+  issues: { label: 'PR', options: [ANY, { value: 'yes', label: 'Has one' }, { value: 'no', label: 'None listed' }] },
+}
+const inWords = new Intl.ListFormat('en')
+
 const EMPTY_VIEW: View = {
   tab: 'prs', folder: null, isLoading: false, ask: null, busy: null,
   starting: [], results: {}, occupied: [], notice: null, autopilot: null, search: null,
   order: { prs: 'newest', issues: 'newest' }, isOnGitHub: false, service: null,
 }
-const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-4' })
-const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-7' })
+const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-5' })
+const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-8' })
 
 type $ = EngineInterface
 type Ran = { ok: boolean; stdout: string; reason: string }
@@ -123,15 +138,15 @@ async function fetchListing($: $, folder: string | null): Promise<Listing> {
   }
   if (root === null) return { ...base, error: 'Not a git repository.' }
 
-  const [repo, prs, issues] = await Promise.all([
-    gh($, REPO_ARGS, root), gh($, PR_ARGS, root), gh($, ISSUE_ARGS, root),
+  const [repo, prs, issues, closes] = await Promise.all([
+    gh($, REPO_ARGS, root), gh($, PR_ARGS, root), gh($, ISSUE_ARGS, root), gh($, CLOSES_ARGS, root),
   ])
   if (!repo.ok) return { ...base, error: repo.reason }
 
   return {
     ...base,
     repo: parseRepo(repo.stdout),
-    prs: prs.ok ? parsePrs(prs.stdout) : [],
+    prs: prs.ok ? parsePrs(prs.stdout, parseCloses(closes.stdout)) : [],
     prsError: prs.ok ? null : prs.reason,
     // A repo can have its issues switched off and still have pull requests.
     issues: issues.ok ? parseIssues(issues.stdout) : [],
@@ -201,13 +216,16 @@ async function refresh($: $) {
   void readService($, folder, mine)
 }
 
-/** Kept as typed, so that a redraw never changes what the field holds. */
-const searchFor = ($: $, repo: Repo, tab: View['tab'], text: string) =>
+/** The text is kept as typed, so that a redraw never changes what the field holds. */
+const narrow = ($: $, repo: Repo, tab: View['tab'], change: Partial<Narrowing>) =>
   update($, view, now => {
-    const search = searchOf(now.search, repo) ?? { repo: repo.url, prs: '', issues: '' }
+    const search = searchOf(now.search, repo) ?? { repo: repo.url, prs: ALL, issues: ALL }
+    const next = { ...search[tab], ...change }
+    const isSame = next.text === search[tab].text && next.label === search[tab].label
+      && next.opened === search[tab].opened && next.status === search[tab].status
 
     // The row that asks may be about to leave the list, and its question with it.
-    return search[tab] === text ? now : { ...now, ask: null, search: { ...search, [tab]: text } }
+    return isSame ? now : { ...now, ask: null, search: { ...search, [tab]: next } }
   })
 
 const sortBy = ($: $, tab: View['tab'], order: Order) =>
@@ -495,9 +513,17 @@ export const register: Register = on => {
     const list = await read($, listing)
     const now = await read($, view)
     const search = searchOf(now.search, list?.repo ?? null)
+    const narrowed = { prs: search?.prs ?? ALL, issues: search?.issues ?? ALL }
     const visible = {
-      prs: visibleRows(list?.prs ?? [], search?.prs ?? '', now.order.prs),
-      issues: visibleRows(list?.issues ?? [], search?.issues ?? '', now.order.issues),
+      prs: list ? visibleRows(list.prs, narrowed.prs.text, now.order.prs, passes(list, narrowed.prs)) : [],
+      issues: list ? visibleRows(list.issues, narrowed.issues.text, now.order.issues, passes(list, narrowed.issues)) : [],
+    }
+    /** Issues are filtered by their pull requests, and the panel can't tell which have one. */
+    const isPrUnknown = narrowed.issues.status !== 'any' && !!list?.issues.some(issue => !closersOf(list, issue))
+    const isFiltered = (tab: View['tab']) => {
+      const { label, opened, status } = narrowed[tab]
+
+      return label !== 'any' || opened !== 'any' || (status !== 'any' && !(tab === 'issues' && isPrUnknown))
     }
 
     if (e.props.placement === 'widget') {
@@ -582,9 +608,11 @@ export const register: Register = on => {
       </Box>
     )
 
-    /** Since its last update, or since it was opened in the order that goes by that. */
-    const ageOf = (item: Row, order: Order) =>
-      order === 'oldest' ? `opened ${age(item.createdAt, list?.fetchedAt ?? 0)} ago` : age(item.updatedAt, list?.fetchedAt ?? 0)
+    /** Whether the list goes by when its rows were opened. */
+    const isByOpened = (tab: View['tab']) => now.order[tab] === 'oldest' || narrowed[tab].opened !== 'any'
+    /** Since its last update, or since it was opened where the list goes by that. */
+    const ageOf = (item: Row, tab: View['tab']) =>
+      isByOpened(tab) ? `opened ${age(item.createdAt, list?.fetchedAt ?? 0)} ago` : age(item.updatedAt, list?.fetchedAt ?? 0)
 
     const prRow = (pr: PullRequest) => {
       const isAsking = isSame(now.ask, 'merge', pr.number)
@@ -594,9 +622,8 @@ export const register: Register = on => {
         <Box flexDirection="column">
           {heading(pr)}
           <Text dimColor wrap="truncate-end">
-            {/* A long branch is what gets cut, never the age the list is sorted by. */}
-            {pr.author} · {(now.order.prs === 'oldest'
-              ? [ageOf(pr, 'oldest'), pr.branch] : [pr.branch, ageOf(pr, now.order.prs)]).join(' · ')}
+            {/* A long branch is what gets cut, never the age the list goes by. */}
+            {pr.author} · {(isByOpened('prs') ? [ageOf(pr, 'prs'), pr.branch] : [pr.branch, ageOf(pr, 'prs')]).join(' · ')}
           </Text>
           {now.order.prs === 'label' && pr.labels.length > 0 && labelLine(sortLabels(pr.labels))}
           <Box justifyContent="space-between" alignItems="center" gap="sm" flexWrap="wrap">
@@ -648,6 +675,9 @@ export const register: Register = on => {
       const said = outcome('autopilot')
       // They start all the same, so that Start's count never changes with the search.
       const unseen = checked.filter(number => !visible.issues.some(issue => issue.number === number)).length
+      const hiddenBy = inWords.format([
+        ...(narrowed.issues.text ? ['search'] : []), ...(isFiltered('issues') ? ['filters'] : []),
+      ])
       if (!piloted) {
         if (!issues.length) return said || null
 
@@ -664,7 +694,7 @@ export const register: Register = on => {
           <Box justifyContent="space-between" alignItems="center" gap="sm" flexWrap="wrap">
             <Text>
               {checked.length ? `${checked.length} checked` : 'Check the issues to work on.'}
-              {unseen > 0 && `, ${unseen} hidden by the search`}
+              {unseen > 0 && `, ${unseen} hidden by the ${hiddenBy}`}
             </Text>
             <Box gap="sm">
               <Button key="autopilot-cancel" label="Cancel" hotkey="p" onPress={() => patch($, { autopilot: null })} />
@@ -701,14 +731,19 @@ export const register: Register = on => {
 
     const issueRow = (issue: Issue) => {
       const isAsking = isSame(now.ask, 'close', issue.number)
+      const closers = (narrowed.issues.status === 'yes' && list && closersOf(list, issue)) || []
+      const said = ageOf(issue, 'issues')
+      // The assignees, who can be many, come last of these: the end of the line is what gets cut.
+      const why = [
+        ...(closers.length ? [`PR ${closers.map(number => `#${number}`).join(', ')}`] : []),
+        ...(now.order.issues === 'status' ? [issue.assignees.length ? `assigned to ${issue.assignees.join(', ')}` : 'unassigned'] : []),
+      ]
 
       return (
         <Box flexDirection="column">
           {heading(issue)}
           <Text dimColor wrap="truncate-end">
-            {issue.author} ·{' '}
-            {now.order.issues === 'status' && `${issue.assignees.length ? `assigned to ${issue.assignees.join(', ')}` : 'unassigned'} · `}
-            {ageOf(issue, now.order.issues)}
+            {[issue.author, ...(isByOpened('issues') ? [said, ...why] : [...why, said])].join(' · ')}
           </Text>
           {issue.labels.length > 0 && labelLine(now.order.issues === 'label' ? sortLabels(issue.labels) : issue.labels)}
           {piloted ? (
@@ -725,12 +760,61 @@ export const register: Register = on => {
       )
     }
 
+    /** The labels its rows have, and the chosen one, which may have left the list since. */
+    const labelOptions = (tab: View['tab']) => {
+      const { label } = narrowed[tab]
+      const names = sortLabels((list?.[tab] ?? []).flatMap((row: Row) => row.labels)).map(one => one.name)
+      if (label.startsWith('=')) names.push(label.slice(1))
+      // Room for the word before it. In brackets, since a label can be named "none".
+      const room = e.props.bodyColumns - 8
+
+      return [
+        ANY, { value: 'none', label: '(none)' },
+        ...[...new Set(names)].map(name => ({ value: `=${name}`, label: shorten(name, room) })),
+      ]
+    }
+
+    const controls = (repo: Repo, tab: View['tab']) => (
+      <Box columnGap="sm" flexWrap="wrap">
+        <Select
+          key={`order-${tab}`}
+          label="Sort"
+          options={ORDERS}
+          value={now.order[tab]}
+          onSelect={value => (isOrder(value) ? sortBy($, tab, value) : undefined)}
+        />
+        <Select
+          key={`label-${tab}`}
+          label="Label"
+          options={labelOptions(tab)}
+          value={narrowed[tab].label}
+          onSelect={label => narrow($, repo, tab, { label })}
+        />
+        <Select
+          key={`opened-${tab}`}
+          label="Opened"
+          options={OPENED}
+          value={narrowed[tab].opened}
+          onSelect={opened => (isOpened(opened) ? narrow($, repo, tab, { opened }) : undefined)}
+        />
+        <Select
+          key={`status-${tab}`}
+          label={STATUSES[tab].label}
+          options={STATUSES[tab].options}
+          value={narrowed[tab].status}
+          onSelect={status => narrow($, repo, tab, { status })}
+        />
+      </Box>
+    )
+
     const searchBar = (repo: Repo, tab: View['tab'], noun: string) => {
-      const text = search?.[tab] ?? ''
+      const { text } = narrowed[tab]
+      const isNarrowed = text !== '' || isFiltered(tab)
+      const isUntold = tab === 'issues' && isPrUnknown
       const total = list?.[tab].length ?? 0
       const found = visible[tab].length
-      const type = (typed: string) => searchFor($, repo, tab, typed)
-      if (!total && !text) return null
+      const type = (typed: string) => narrow($, repo, tab, { text: typed })
+      if (!total && !isNarrowed) return null
 
       return (
         <Box flexDirection="column">
@@ -743,19 +827,21 @@ export const register: Register = on => {
             onInput={type}
             onSubmit={type}
           />
-          {text !== '' && (
+          {total > 0 && controls(repo, tab)}
+          {isUntold && <Text color="warning">Can't tell which issues have a pull request: that filter hides none.</Text>}
+          {(isNarrowed || isUntold) && (
             <Box justifyContent="space-between" alignItems="center" gap="sm">
               <Text dimColor>
-                {total > 0 && `${found || 'None'} of ${total} ${noun} match`}
+                {total > 0 && isNarrowed && `${found || 'None'} of ${total} ${noun} match`}
               </Text>
               <Button
                 key="clear-search"
                 label="Clear"
                 onPress={() => {
-                  // The button goes with the words; the keyboard, if it was on it, goes to the field.
+                  // The button goes with what it clears; the keyboard, if it was on it, goes to the field.
                   void $.ui.focus({ requestId: PANE, key: `search-${tab}` }).catch(() => undefined)
 
-                  return type('')
+                  return narrow($, repo, tab, ALL)
                 }}
               />
             </Box>
@@ -764,21 +850,15 @@ export const register: Register = on => {
       )
     }
 
-    const orderBar = (tab: View['tab']) => (list?.[tab].length ?? 0) > 0 && (
-      <Select
-        key={`order-${tab}`}
-        label="Sort"
-        options={ORDERS}
-        value={now.order[tab]}
-        onSelect={value => (isOrder(value) ? sortBy($, tab, value) : undefined)}
-      />
-    )
-
     const service = now.service && SERVICES[now.service.state]
     const rows = now.tab === 'prs' ? (list?.prs ?? []) : (list?.issues ?? [])
     const rowsError = now.tab === 'prs' ? list?.prsError : list?.issuesError
     const noun = now.tab === 'prs' ? 'pull requests' : 'issues'
-    const done = [search?.[now.tab] && 'searched', now.order[now.tab] !== 'newest' && 'sorted'].filter(Boolean).join(' and ')
+    const done = inWords.format([
+      ...(narrowed[now.tab].text ? ['searched'] : []),
+      ...(isFiltered(now.tab) ? ['filtered'] : []),
+      ...(now.order[now.tab] !== 'newest' ? ['sorted'] : []),
+    ])
 
     return (
       <Box flexDirection="column" gap="md">
@@ -822,7 +902,6 @@ export const register: Register = on => {
         {list?.repo && !rowsError && rows.length === 0 && <Text dimColor>No open {noun}.</Text>}
 
         {list?.repo && searchBar(list.repo, now.tab, noun)}
-        {list?.repo && orderBar(now.tab)}
         {list?.repo && now.tab === 'prs' && visible.prs.map(prRow)}
         {list?.repo && now.tab === 'issues' && autopilotBar(list)}
         {list?.repo && now.tab === 'issues' && visible.issues.map(issueRow)}

@@ -4,7 +4,7 @@ import type { TestBody } from 'claude-code/testing'
 
 import { excerpt, fitLabels, hasGitHubRemote } from '../hooks/github'
 import { desktopRequest } from '../hooks/launch'
-import { visibleRows } from '../hooks/rows'
+import { ALL, passes, visibleRows } from '../hooks/rows'
 
 const PANE = {
   plugin: 'git-panel',
@@ -559,7 +559,7 @@ test('gh off the PATH is found where Homebrew puts it', async ($, on) => {
   await w.clock.settle()
 
   expect(w.ran.every(argv => argv[0] === '/opt/homebrew/bin/gh')).toBe(true)
-  expect(w.ran.length).toBe(3)
+  expect(w.ran.length).toBe(4)
 })
 
 test('issues switched off leave the pull requests listed', async ($, on) => {
@@ -651,7 +651,7 @@ test('a row links to its page, and shows a line of its description and its last 
   await $.session.start(START)
   await w.clock.settle()
   // Whole bodies could pass what `$.process.run` keeps, and then no list would show.
-  const lists = w.ran.filter(argv => argv[2] === 'list')
+  const lists = w.ran.filter(argv => argv[2] === 'list' && argv.some(arg => arg.includes('body')))
   expect(lists.map(argv => argv[argv.indexOf('--jq') + 1])).toEqual(Array(2).fill('map(.body = (.body // "")[0:8000])'))
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
 
@@ -1468,5 +1468,217 @@ test('a full list says that no more than it holds is sorted, and an empty one ha
   titles = []
   await ui.press({ key: 'refresh' })
   expect(await ui.find({ key: 'order-prs' })).toBeUndefined()
+  await ui.unmount()
+})
+
+const closing = (...numbers: number[]) => numbers.map(number => ({ url: `https://github.com/acme/app/issues/${number}` }))
+/** What `gh` answers of what each pull request closes; without it, as a `gh` too old to know. */
+const linked = (closes?: Record<number, object[]>) => (args: string[]) => !args.some(arg => arg.includes('closingIssues'))
+  ? undefined
+  : closes
+    ? { stdout: JSON.stringify(MIXED.map(({ number }) => ({ number, closingIssuesReferences: closes[number] ?? [] }))) }
+    : { exitCode: 1, stderr: 'Unknown JSON field: "closingIssuesReferences"' }
+const LINKS = { 5: closing(2, 4), 3: closing(4) }
+const optionsOf = async (ui: Ui, key: string) =>
+  ((await ui.find({ key }))?.props.options as { value: string; label?: string }[] | undefined)?.map(one => one.label ?? one.value)
+
+for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+  test(`each filter narrows its list, and says what is chosen and how many rows are left, on ${surface}`, async ($, on) => {
+    const w = world(on, { gh: args => linked(LINKS)(args) ?? mixed(args) })
+    await $.session.start({ ...START, surface })
+    await w.clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface })
+    for (const [tab, noun, statuses] of [
+      ['prs', 'pull requests', [['Draft', [5]], ['Checks failed', [4, 2]], ['Conflicts', []]]],
+      ['issues', 'issues', [['yes', [4, 2]], ['no', [5, 3, 1]]]],
+    ] as const) {
+      await ui.press({ key: `tab-${tab}` })
+      expect(await optionsOf(ui, `label-${tab}`)).toEqual(['Any', '(none)', 'bug', 'Bug', 'docs', 'ui'])
+      for (const [filter, choices] of [
+        ['label', [['=ui', [5]], ['=bug', [2]], ['none', [4, 1]]]],
+        ['opened', [['day', [5, 4, 3]], ['week', [5, 4, 3, 2]], ['older', []]]],
+        ['status', statuses],
+      ] as const) {
+        const key = `${filter}-${tab}`
+        expect((await ui.find({ key }))?.props.value).toBe('any')
+        for (const [value, numbers] of choices) {
+          await ui.select({ key, value })
+          expect([value, await rowsOf(ui)]).toEqual([value, [...numbers]])
+          expect((await ui.find({ key }))?.props.value).toBe(value)
+          expect(await ui.find({ type: 'Text', text: `${numbers.length || 'None'} of 5 ${noun} match` })).toBeDefined()
+        }
+        await ui.select({ key, value: 'any' })
+        expect(await rowsOf(ui)).toEqual([5, 4, 3, 2, 1])
+        expect(await ui.find({ type: 'Text', text: /match$/ })).toBeUndefined()
+      }
+    }
+    await ui.unmount()
+  })
+}
+
+test('an age is counted from when the list was read, up to the last moment of each span', () => {
+  const at = Date.parse('2026-03-01T00:00:00Z')
+  const list = { root: '', repo: null, prs: [], issues: [], error: null, prsError: null, issuesError: null, fetchedAt: at }
+  const opened = (createdAt: string) => (['day', 'week', 'month', 'older'] as const).filter(span =>
+    passes(list, { ...ALL, opened: span })({ ...issue(1), createdAt, description: '', author: '', labels: [], assignees: [] }))
+  for (const [days, spans] of [
+    [1, ['day', 'week', 'month']], [7, ['week', 'month']], [30, ['month']],
+  ] as const) {
+    expect(opened(new Date(at - days * 86_400_000).toISOString())).toEqual([...spans])
+    expect(opened(new Date(at - days * 86_400_000 - 1000).toISOString())).toEqual(days === 30 ? ['older'] : [...spans.slice(1)])
+  }
+  expect(opened('')).toEqual([])
+})
+
+test('filters combine with each other, the search and the order, and Clear turns them all off', async ($, on) => {
+  const ui = await open($, world(on, { gh: args => linked(LINKS)(args) ?? mixed(args) }))
+  await ui.press({ key: 'tab-issues' })
+  await ui.select({ key: 'opened-issues', value: 'week' })
+  await ui.select({ key: 'status-issues', value: 'no' })
+  expect(await rowsOf(ui)).toEqual([5, 3])
+  await ui.select({ key: 'order-issues', value: 'oldest' })
+  expect(await rowsOf(ui)).toEqual([3, 5])
+  await typeIn(ui, 'issues', 'item')
+  expect(await rowsOf(ui)).toEqual([5])
+  await ui.select({ key: 'label-issues', value: '=docs' })
+  expect(await rowsOf(ui)).toEqual([])
+  expect(await ui.find({ type: 'Text', text: 'None of 5 issues match' })).toBeDefined()
+
+  // The other list has its own, and a refresh changes neither.
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'tab-prs' })
+  expect(await rowsOf(ui)).toEqual([5, 4, 3, 2, 1])
+  await ui.press({ key: 'tab-issues' })
+  expect(await rowsOf(ui)).toEqual([])
+
+  await ui.press({ key: 'clear-search' })
+  expect(await rowsOf(ui)).toEqual([2, 4, 3, 5, 1])
+  for (const filter of ['label', 'opened', 'status']) {
+    expect((await ui.find({ key: `${filter}-issues` }))?.props.value).toBe('any')
+  }
+  await ui.unmount()
+})
+
+test('a filtered row says when it was opened, and which pull requests close it', async ($, on) => {
+  const ui = await open($, world(on, { gh: args => linked(LINKS)(args) ?? mixed(args) }))
+  await ui.select({ key: 'opened-prs', value: 'week' })
+  expect(await ui.find({ type: 'Text', text: 'ann · opened 2d ago · b2' })).toBeDefined()
+  await ui.press({ key: 'tab-issues' })
+  await ui.select({ key: 'status-issues', value: 'yes' })
+  expect(await ui.find({ type: 'Text', text: 'bob · PR #5, #3 · 3h' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'bob · PR #5 · 3h' })).toBeDefined()
+  // The assignees, who can be many, are what a narrow panel cuts.
+  await ui.select({ key: 'order-issues', value: 'status' })
+  await ui.select({ key: 'opened-issues', value: 'week' })
+  expect(await ui.find({ type: 'Text', text: 'bob · opened 1d ago · PR #5, #3 · unassigned' })).toBeDefined()
+  await ui.unmount()
+})
+
+test("a pull request that closes another repo's issue of the same number does not count", async ($, on) => {
+  const away = [{ url: 'https://github.com/acme/other/issues/3' }]
+  const ui = await open($, world(on, { gh: args => linked({ 5: away })(args) ?? mixed(args) }))
+  await ui.press({ key: 'tab-issues' })
+  await ui.select({ key: 'status-issues', value: 'yes' })
+  expect(await rowsOf(ui)).toEqual([])
+  await ui.unmount()
+})
+
+const UNTOLD = "Can't tell which issues have a pull request: that filter hides none."
+for (const [why, gh] of [
+  ['gh does not know the field', linked()],
+  ['the answer makes no sense', args => args.includes('number,closingIssuesReferences') ? { stdout: 'oops' } : undefined],
+  ['a listed pull request is missing from the answer', args =>
+    args.includes('number,closingIssuesReferences') ? { stdout: JSON.stringify([{ number: 5, closingIssuesReferences: closing(2) }]) } : undefined],
+  ['the pull requests cannot be read', args => args[0] === 'pr' ? { exitCode: 1, stderr: 'HTTP 502' } : undefined],
+] as [string, NonNullable<World['gh']>][]) {
+  test(`when ${why}, the panel says it can't tell, and hides no issue for it`, async ($, on) => {
+    const ui = await open($, world(on, { gh: args => gh(args) ?? mixed(args) }))
+    // What a pull request closes is all that is lost with it.
+    expect(await rowsOf(ui)).toEqual(why === 'the pull requests cannot be read' ? [] : [5, 4, 3, 2, 1])
+    await ui.press({ key: 'tab-issues' })
+    expect(await ui.find({ type: 'Text', text: UNTOLD })).toBeUndefined()
+    for (const value of ['yes', 'no']) {
+      await ui.select({ key: 'status-issues', value })
+      expect(await rowsOf(ui)).toEqual([5, 4, 3, 2, 1])
+      expect(await ui.find({ type: 'Text', text: UNTOLD })).toBeDefined()
+      expect(await ui.find({ key: 'clear-search' })).toBeDefined()
+      // It isn't counted as a filter that is on.
+      expect(await ui.find({ type: 'Text', text: /match$/ })).toBeUndefined()
+    }
+    // The others still work.
+    await ui.select({ key: 'label-issues', value: 'none' })
+    expect(await rowsOf(ui)).toEqual([4, 1])
+    await ui.press({ key: 'clear-search' })
+    expect(await ui.find({ type: 'Text', text: UNTOLD })).toBeUndefined()
+    await ui.unmount()
+  })
+}
+
+test('a chosen label that leaves the list can still be turned off, and one named "none" is a label', async ($, on) => {
+  let rows = [{ number: 2, labels: labels('none') }, { number: 1, labels: labels('=odd', 'x'.repeat(60)) }]
+  const ui = await open($, world(on, {
+    gh: args => args[1] === 'list' && args[0] === 'pr' ? { stdout: JSON.stringify(rows.map(row => pr(row.number, row))) } : undefined,
+  }))
+  expect(await optionsOf(ui, 'label-prs')).toEqual(['Any', '(none)', '=odd', 'none', `${'x'.repeat(39)}…`])
+  await ui.select({ key: 'label-prs', value: '=none' })
+  expect(await rowsOf(ui)).toEqual([2])
+  rows = [{ number: 1, labels: [] }]
+  await ui.press({ key: 'refresh' })
+  expect(await rowsOf(ui)).toEqual([])
+  expect(await optionsOf(ui, 'label-prs')).toEqual(['Any', '(none)', 'none'])
+  await ui.select({ key: 'label-prs', value: 'any' })
+  expect(await rowsOf(ui)).toEqual([1])
+  await ui.unmount()
+})
+
+test('another repo drops the filters', async ($, on) => {
+  let name = 'app'
+  const ui = await open($, world(on, { gh: args => twoRepos(() => name)(args) ?? mixed(args) }))
+  await ui.select({ key: 'label-prs', value: '=docs' })
+  name = 'other'
+  await ui.press({ key: 'refresh' })
+  expect(await rowsOf(ui)).toEqual([5, 4, 3, 2, 1])
+  expect((await ui.find({ key: 'label-prs' }))?.props.value).toBe('any')
+  await ui.unmount()
+})
+
+test('a filter takes back the question of a row, which it may hide', async ($, on) => {
+  const w = world(on, { gh: mixed })
+  const ui = await open($, w)
+  await ui.press({ key: 'merge-1' })
+  await ui.select({ key: 'label-prs', value: 'any' })
+  expect(await ui.find({ key: 'confirm-merge-1' })).toBeDefined()
+  await ui.select({ key: 'label-prs', value: 'none' })
+  expect(await ui.find({ key: 'merge-1' })).toBeDefined()
+  expect(await ui.find({ key: 'confirm-merge-1' })).toBeUndefined()
+  expect(w.acts()).toEqual([])
+  await ui.unmount()
+})
+
+test('a checked issue that a filter hides is counted as hidden, and started', async ($, on) => {
+  const w = world(on, { commands: SKILLS, desktop: DESKTOP, gh: mixed })
+  const ui = await open($, w)
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'autopilot' })
+  await ui.press({ key: 'check-5' })
+  await ui.press({ key: 'check-3' })
+  await ui.select({ key: 'label-issues', value: '=docs' })
+  expect(await ui.find({ type: 'Text', text: '2 checked, 1 hidden by the filters' })).toBeDefined()
+  await typeIn(ui, 'issues', 'zebra')
+  expect(await ui.find({ type: 'Text', text: '2 checked, 1 hidden by the search and filters' })).toBeDefined()
+  await ui.press({ key: 'autopilot-start' })
+  expect(w.started.map(e => e.name)).toEqual(['autopilot-5-3'])
+  await ui.unmount()
+})
+
+test('a full list says that no more than it holds is filtered', async ($, on) => {
+  const ui = await open($, world(on, { gh: titled(() => Array(50).fill('Same')) }))
+  await ui.select({ key: 'opened-prs', value: 'week' })
+  expect(await ui.find({ type: 'Text', text: 'Only the 50 most recent pull requests are filtered; the rest are on GitHub.' })).toBeDefined()
+  await typeIn(ui, 'prs', 'same')
+  await ui.select({ key: 'order-prs', value: 'oldest' })
+  expect(await ui.find({
+    type: 'Text', text: 'Only the 50 most recent pull requests are searched, filtered, and sorted; the rest are on GitHub.',
+  })).toBeDefined()
   await ui.unmount()
 })
