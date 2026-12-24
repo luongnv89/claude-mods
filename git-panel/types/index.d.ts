@@ -49,6 +49,8 @@ export type Ask = { kind: 'merge' | 'close'; number: number; head: string; at: n
 
 export type Notice = { tone: Tone; text: string }
 
+export type Autopilot = { repo: string; checked: number[] }
+
 export type View = {
   tab: 'prs' | 'issues'
   /** A folder named with /git-panel <folder>; null follows the session. */
@@ -63,6 +65,8 @@ export type View = {
   /** Folders the panel has started a session in, not in a worktree of its own. */
   occupied: string[]
   notice: Notice | null
+  /** Auto-pilot mode and the issues checked in it, for the repo at this URL; null when it's off. */
+  autopilot: Autopilot | null
 }
 
 declare module 'claude-code' {

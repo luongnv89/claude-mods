@@ -6,7 +6,10 @@ import {
   ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS,
   age, closeArgs, firstLine, fitLabels, mergeArgs, parseIssues, parsePrs, parseRepo, prStateArgs,
 } from './github'
-import { START_TOOL, WORK, backgroundArgs, backgroundId, desktopId, desktopRequest } from './launch'
+import {
+  START_TOOL, WORK,
+  afterRefresh, backgroundArgs, backgroundId, checkedIn, desktopId, desktopRequest, refsOf,
+} from './launch'
 import type { Job } from './launch'
 
 const PANE = 'git-panel'
@@ -21,10 +24,10 @@ const MARK = { good: '✓', wait: '◷', bad: '✗', held: '◌', none: '○' } 
 
 const EMPTY_VIEW: View = {
   tab: 'prs', folder: null, isLoading: false, ask: null, busy: null,
-  starting: [], results: {}, occupied: [], notice: null,
+  starting: [], results: {}, occupied: [], notice: null, autopilot: null,
 }
 const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-2' })
-const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-3' })
+const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-4' })
 
 type $ = EngineInterface
 type Ran = { ok: boolean; stdout: string; reason: string }
@@ -108,7 +111,7 @@ async function refresh($: $) {
   }))
   if (mine !== newest) return
   await update($, listing, () => next)
-  await patch($, { isLoading: false })
+  await update($, view, now => ({ ...now, isLoading: false, autopilot: afterRefresh(now.autopilot, next) }))
 }
 
 const isOpen = async ($: $) => (await $.ui.panes()).some(pane => pane.id === PANE)
@@ -225,24 +228,26 @@ async function launch($: $, job: Job, isInPlace: boolean, isOwn: boolean): Promi
   return `Open it with: claude attach ${id}`
 }
 
-/** One item of one repo: another repo, shown later, can have the same number. */
-const keyOf = (repo: Repo, kind: Job['kind'], number: number) => `${repo.url} ${kind}-${number}`
+/** One item of one repo: another repo, shown later, can have the same number. Auto-pilot is one for all. */
+const keyOf = (repo: Repo, kind: Job['kind'], number?: number) =>
+  `${repo.url} ${kind === 'autopilot' ? kind : `${kind}-${number}`}`
 
 /**
  * Runs the IDD skill in a new session, and sends this chat no prompt. The desktop
  * app may itself tell this chat when that session ends: its tool can't turn that off.
  */
-async function start($: $, kind: Job['kind'], number: number) {
+async function start($: $, kind: Job['kind'], numbers: number[]) {
   const { skill, verb } = WORK[kind]
+  const refs = refsOf(numbers)
   const list = await read($, listing)
   if (!list?.repo) {
     // No row is left to say it in.
     return void (await patch($, {
-      ask: null, notice: { tone: 'bad', text: `No session started for #${number}: the repo is no longer listed` },
+      ask: null, notice: { tone: 'bad', text: `No session started for ${refs}: the repo is no longer listed` },
     }))
   }
   const { repo, root } = list
-  const key = keyOf(repo, kind, number)
+  const key = keyOf(repo, kind, numbers[0])
   let isMine = false
   await update($, view, now => {
     isMine = !now.starting.includes(key)
@@ -265,19 +270,49 @@ async function start($: $, kind: Job['kind'], number: number) {
     ])
     const isOwn = root === project
     if (await claimFolder($, root, isOwn || root === shell)) claimed = root
-    const how = await launch($, { kind, number, command: command.name, repo, root }, claimed !== null, isOwn)
+    const how = await launch($, { kind, numbers, command: command.name, repo, root }, claimed !== null, isOwn)
     claimed = null
-    result = { tone: 'good', text: `${verb} of #${number} started in a new session. ${how}` }
+    result = { tone: 'good', text: `${verb} of ${refs} started in a new session. ${how}` }
   } catch (error) {
-    result = { tone: 'bad', text: `No session started for #${number}: ${reasonOf(error)}` }
+    result = { tone: 'bad', text: `No session started for ${refs}: ${reasonOf(error)}` }
   }
   await update($, view, now => ({
     ...now,
     starting: now.starting.filter(one => one !== key),
     results: { ...now.results, [key]: result },
+    // Its work is handed over, so the mode ends. After a failure the checks stay, to try again.
+    autopilot: kind === 'autopilot' && result.tone === 'good' && now.autopilot?.repo === repo.url ? null : now.autopilot,
     // Claimed for a session that never came to be.
     occupied: now.occupied.filter(one => one !== claimed),
   }))
+}
+
+/** Turns auto-pilot mode on, with nothing checked and without what the last start said. */
+const enterAutopilot = ($: $, repo: Repo) =>
+  update($, view, now => {
+    const { [keyOf(repo, 'autopilot')]: _, ...results } = now.results
+
+    return { ...now, ask: null, notice: null, results, autopilot: { repo: repo.url, checked: [] } }
+  })
+
+const toggleCheck = ($: $, repo: Repo, number: number) =>
+  update($, view, now => {
+    if (now.autopilot?.repo !== repo.url) return now
+    const { checked } = now.autopilot
+
+    return {
+      ...now,
+      autopilot: {
+        ...now.autopilot,
+        checked: checked.includes(number) ? checked.filter(one => one !== number) : [...checked, number],
+      },
+    }
+  })
+
+/** On what is checked and listed at the press, which may be less than what was drawn. */
+async function startAutopilot($: $) {
+  const numbers = checkedIn(await read($, listing), (await read($, view)).autopilot)
+  if (numbers.length) await start($, 'autopilot', numbers)
 }
 
 export const register: Register = on => {
@@ -371,7 +406,7 @@ export const register: Register = on => {
       )
     }
 
-    const isStarting = (kind: Job['kind'], number: number) =>
+    const isStarting = (kind: Job['kind'], number?: number) =>
       list?.repo != null && now.starting.includes(keyOf(list.repo, kind, number))
 
     const work = (kind: Job['kind'], number: number, isPrimary: boolean) =>
@@ -382,11 +417,11 @@ export const register: Register = on => {
           key={`${kind}-${number}`}
           label={WORK[kind].verb}
           variant={isPrimary ? 'primary' : 'secondary'}
-          onPress={() => start($, kind, number)}
+          onPress={() => start($, kind, [number])}
         />
       )
 
-    const outcome = (kind: Job['kind'], number: number) => {
+    const outcome = (kind: Job['kind'], number?: number) => {
       const result = list?.repo && now.results[keyOf(list.repo, kind, number)]
 
       return result && !isStarting(kind, number) && <Text color={COLOR[result.tone]}>{result.text}</Text>
@@ -447,6 +482,63 @@ export const register: Register = on => {
       )
     }
 
+    /** The repo auto-pilot mode is on for, when that is the one shown. */
+    const piloted = list?.repo && now.autopilot?.repo === list.repo.url ? list.repo : null
+    const checked = checkedIn(list, now.autopilot)
+
+    // The way into auto-pilot mode; in it, Start and the way out.
+    const autopilotBar = ({ repo, issues }: Listing) => {
+      if (!repo) return null
+      if (isStarting('autopilot')) return <Text dimColor>Starting auto-pilot…</Text>
+      const said = outcome('autopilot')
+      if (!piloted) {
+        if (!issues.length) return said || null
+
+        return (
+          <Box flexDirection="column">
+            <Box><Button key="autopilot" label="Auto-pilot" hotkey="p" onPress={() => enterAutopilot($, repo)} /></Box>
+            {said}
+          </Box>
+        )
+      }
+
+      return (
+        <Box flexDirection="column">
+          <Box justifyContent="space-between" alignItems="center" gap="sm" flexWrap="wrap">
+            <Text>{checked.length ? `${checked.length} checked` : 'Check the issues to work on.'}</Text>
+            <Box gap="sm">
+              <Button key="autopilot-cancel" label="Cancel" hotkey="p" onPress={() => patch($, { autopilot: null })} />
+              {checked.length > 0 && (
+                <Button
+                  key="autopilot-start"
+                  label={`Start ${checked.length}`}
+                  hotkey="s"
+                  variant="primary"
+                  onPress={() => startAutopilot($)}
+                />
+              )}
+            </Box>
+          </Box>
+          <Text dimColor>One new session resolves and reviews them all, and can merge without asking.</Text>
+          {said}
+        </Box>
+      )
+    }
+
+    const checkbox = (repo: Repo, number: number) => {
+      const isChecked = checked.includes(number)
+      const label = isChecked ? '☑ Checked' : '☐ Check'
+
+      return isStarting('autopilot') ? <Text dimColor>{label}</Text> : (
+        <Button
+          key={`check-${number}`}
+          label={label}
+          variant={isChecked ? 'primary' : 'secondary'}
+          onPress={() => toggleCheck($, repo, number)}
+        />
+      )
+    }
+
     const issueRow = (issue: Issue) => {
       const isAsking = isSame(now.ask, 'close', issue.number)
 
@@ -457,10 +549,14 @@ export const register: Register = on => {
             {issue.author} · {age(issue.createdAt, list?.fetchedAt ?? 0)}
           </Text>
           {issue.labels.length > 0 && labelLine(issue.labels)}
-          <Box justifyContent="flex-end" gap="sm">
-            {guarded('close', issue.number, '', false)}
-            {!isAsking && work('resolve', issue.number, true)}
-          </Box>
+          {piloted ? (
+            <Box justifyContent="flex-end">{checkbox(piloted, issue.number)}</Box>
+          ) : (
+            <Box justifyContent="flex-end" gap="sm">
+              {guarded('close', issue.number, '', false)}
+              {!isAsking && work('resolve', issue.number, true)}
+            </Box>
+          )}
           {isAsking && <Text color="warning">Closes it for everyone, without resolving it.</Text>}
           {outcome('resolve', issue.number)}
         </Box>
@@ -508,6 +604,7 @@ export const register: Register = on => {
         {list?.repo && !rowsError && rows.length === 0 && <Text dimColor>No open {noun}.</Text>}
 
         {list?.repo && now.tab === 'prs' && list.prs.map(prRow)}
+        {list?.repo && now.tab === 'issues' && autopilotBar(list)}
         {list?.repo && now.tab === 'issues' && list.issues.map(issueRow)}
         {rows.length === LIMIT && <Text dimColor>The {LIMIT} most recent {noun}; the rest are on GitHub.</Text>}
       </Box>

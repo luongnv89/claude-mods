@@ -3,6 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 import { fitLabels } from '../hooks/github'
+import { desktopRequest } from '../hooks/launch'
 
 const PANE = {
   plugin: 'git-panel',
@@ -507,4 +508,162 @@ test('a line of labels keeps room for the count', () => {
   expect(names(['a label of nineteen', 'b'], 80)).toEqual(['a label of ninete…', 'b', 0])
   expect(names(['漢字漢字', 'b'], 14)).toEqual(['漢字漢字', 1])
   expect(names(['𠀀𠀀𠀀𠀀', 'b'], 14)).toEqual(['𠀀𠀀𠀀𠀀', 1])
+})
+
+const SKILLS = ['idd:auto-pilot', 'issue-resolver', 'issue-pr-review']
+const listed = (numbers: () => number[], more = {}) => (args: string[]) =>
+  args[0] === 'issue' && args[1] === 'list' ? { stdout: JSON.stringify(numbers().map(issue)), ...more } : undefined
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`auto-pilot starts one session on the checked issues alone, on ${surface}`, async ($, on) => {
+    const w = world(on, { commands: SKILLS, gh: listed(() => [9, 8, 7]), ...(surface === 'desktop' && { desktop: DESKTOP }) })
+    const ui = await open($, w, surface)
+    expect(await ui.find({ key: 'autopilot' })).toBeUndefined()
+    await ui.press({ key: 'tab-issues' })
+    await ui.press({ key: 'autopilot' })
+
+    // The mode's own buttons stand in for the rows'; with nothing checked there is no Start.
+    expect(await ui.find({ key: 'resolve-7' })).toBeUndefined()
+    expect(await ui.find({ key: 'close-7' })).toBeUndefined()
+    expect(await ui.find({ key: 'autopilot-start' })).toBeUndefined()
+
+    await ui.press({ key: 'check-7' })
+    await ui.press({ key: 'check-8' })
+    await ui.press({ key: 'check-9' })
+    expect((await ui.find({ key: 'autopilot-start' }))?.props.label).toBe('Start 3')
+    await ui.press({ key: 'check-8' })
+    expect((await ui.find({ key: 'check-8' }))?.props.label).toBe('☐ Check')
+    expect((await ui.find({ key: 'check-9' }))?.props.label).toBe('☑ Checked')
+    expect((await ui.find({ key: 'autopilot-start' }))?.props.label).toBe('Start 2')
+    await ui.press({ key: 'autopilot-start' })
+
+    const prompt = 'Use the idd:auto-pilot skill with --issues 9,7 on acme/app: those issues and no others.'
+    if (surface === 'desktop') {
+      expect(w.started.map(e => [e.name, e.title, e.prompt])).toEqual([['autopilot-9-7', 'Auto-pilot #9, #7 of acme/app', prompt]])
+      expect(w.background).toEqual([])
+    } else {
+      expect(w.background.map(one => [one.argv[3], one.argv.at(-1)])).toEqual([['autopilot-9-7', prompt]])
+    }
+    expect(w.prompts).toEqual([])
+
+    // The mode has ended, and nothing is checked when it's turned on again.
+    expect(await ui.find({ type: 'Text', text: /^Auto-pilot of #9, #7 started in a new session/ })).toBeDefined()
+    expect(await ui.find({ key: 'resolve-7' })).toBeDefined()
+    await ui.press({ key: 'autopilot' })
+    expect(await ui.find({ key: 'autopilot-start' })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /started in a new session/ })).toBeUndefined()
+    await ui.unmount()
+  })
+}
+
+test('when auto-pilot cannot start, the panel says why and the issues stay checked', async ($, on) => {
+  const w = world(on, { commands: SKILLS, desktop: { deny: 'not now' } })
+  const ui = await open($, w)
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'autopilot' })
+  await ui.press({ key: 'check-7' })
+  await ui.press({ key: 'autopilot-start' })
+
+  expect(await ui.find({ type: 'Text', text: /^No session started for #7: not now$/ })).toBeDefined()
+  expect((await ui.find({ key: 'check-7' }))?.props.label).toBe('☑ Checked')
+  await ui.press({ key: 'autopilot-start' })
+  expect(w.started).toHaveLength(2)
+
+  await ui.press({ key: 'autopilot-cancel' })
+  expect(await ui.find({ key: 'resolve-7' })).toBeDefined()
+  await ui.press({ key: 'autopilot' })
+  expect((await ui.find({ key: 'check-7' }))?.props.label).toBe('☐ Check')
+  await ui.unmount()
+})
+
+test('without the auto-pilot skill, nothing starts', async ($, on) => {
+  const w = world(on, { desktop: DESKTOP })
+  const ui = await open($, w)
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'autopilot' })
+  await ui.press({ key: 'check-7' })
+  await ui.press({ key: 'autopilot-start' })
+
+  expect(w.started).toEqual([])
+  expect(await ui.find({ type: 'Text', text: /auto-pilot skill isn't installed/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('an issue gone from the list is no longer checked, and a failed read changes nothing', async ($, on) => {
+  let numbers = [9, 8, 7]
+  let isDown = false
+  const w = world(on, {
+    commands: SKILLS, desktop: DESKTOP,
+    gh: args => isDown && args[0] === 'issue' ? { exitCode: 1, stderr: 'offline' } : listed(() => numbers)(args),
+  })
+  const ui = await open($, w)
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'autopilot' })
+  await ui.press({ key: 'check-7' })
+  await ui.press({ key: 'check-8' })
+
+  numbers = [9, 7]
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ key: 'autopilot-start' }))?.props.label).toBe('Start 1')
+  // Listed again, it isn't checked again.
+  numbers = [9, 8, 7]
+  await ui.press({ key: 'refresh' })
+  expect((await ui.find({ key: 'autopilot-start' }))?.props.label).toBe('Start 1')
+
+  isDown = true
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ key: 'autopilot-start' })).toBeUndefined()
+  isDown = false
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'autopilot-start' })
+  expect(w.started.map(e => e.name)).toEqual(['autopilot-7'])
+  await ui.unmount()
+})
+
+test('another repo ends auto-pilot mode', async ($, on) => {
+  let name = 'app'
+  const w = world(on, {
+    commands: SKILLS, desktop: DESKTOP,
+    gh: args => args[0] === 'repo'
+      ? { stdout: JSON.stringify({ ...REPO, nameWithOwner: `acme/${name}`, url: `https://github.com/acme/${name}` }) } : undefined,
+  })
+  const ui = await open($, w)
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'autopilot' })
+  await ui.press({ key: 'check-7' })
+  name = 'other'
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ key: 'resolve-7' })).toBeDefined()
+  name = 'app'
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ key: 'check-7' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('while auto-pilot is starting, nothing can be checked or started again', async ($, on) => {
+  let answer = (_: Answer) => {}
+  const w = world(on, { commands: SKILLS, desktop: () => new Promise<Answer>(resolve => { answer = resolve }) })
+  const ui = await open($, w)
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'autopilot' })
+  await ui.press({ key: 'check-7' })
+  const pressed = ui.press({ key: 'autopilot-start' })
+  while (!w.started.length) await w.clock.settle()
+
+  expect(await ui.find({ type: 'Text', text: /^Starting auto-pilot…$/ })).toBeDefined()
+  for (const key of ['autopilot-start', 'autopilot-cancel', 'check-7']) expect(await ui.find({ key })).toBeUndefined()
+  answer(DESKTOP)
+  await pressed
+  expect(w.started).toHaveLength(1)
+  await ui.unmount()
+})
+
+test('a session on many issues has a short name, and names them all in its prompt', () => {
+  const repo = { name: 'acme/app', url: 'https://github.com/acme/app', method: null, deletesBranch: false }
+  const numbers = [1201, 1202, 1203, 1204, 1205]
+  const request = desktopRequest({ kind: 'autopilot', numbers, command: 'auto-pilot', repo, root: '/work/app' }, true, undefined)
+
+  expect(request.name).toBe('autopilot-1201-and-4')
+  expect(request.title).toBe('Auto-pilot 5 issues of acme/app')
+  expect(request.prompt).toContain('--issues 1201,1202,1203,1204,1205 ')
 })
