@@ -4,6 +4,7 @@ import type { TestBody } from 'claude-code/testing'
 
 import { cpuBetween, parseDf, parseMeminfo, parseProcStat, parseTop, parseVmStat } from '../hooks/machine'
 import { parseHere, parseUsage, since, spendOf, until } from '../hooks/mcc'
+import { ringSvg } from '../hooks/ring'
 
 const NOW = Date.parse('2026-01-03T12:00:00Z')
 const at = (hours: number) => new Date(NOW + hours * 3_600_000).toISOString()
@@ -93,9 +94,20 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const shows = async (text: RegExp) => expect(await ui.find({ type: 'Text', text })).toBeDefined()
 
     await shows(/► calm/)
-    await shows(/12% · 2d2h/)
-    await shows(/96%!! · 2d2h/)
-    await shows(/fable/)
+    if (surface === 'terminal') {
+      await shows(/^12% · 2d2h$/)
+      await shows(/^96%!! · 2d2h$/)
+      await shows(/^fable$/)
+    } else {
+      // Beside each ring: the percent, then what it is of and when it starts over.
+      await shows(/^12%$/)
+      await shows(/^96%!!$/)
+      await shows(/^week · 2d2h$/)
+      await shows(/^fable$/)
+      const { source, alt } = (await ui.find({ type: 'Svg' }))?.props as { source: string; alt: string }
+      expect(alt).toBe('5h: 25% used')
+      expect(source).toBe(ringSvg(25, 'success'))
+    }
     await shows(/login expired\. Run: mcc login gone/)
     await shows(/login ends in 20h00\. Run: mcc login calm/)
     await shows(/est\. \$48\.50 this month of \$50\.00 budget/)
@@ -130,7 +142,7 @@ test('Look up live asks mcc once and says what it found wrong', async ($, on) =>
   expect(w.usage()).toEqual([['usage', '--json-v2'], ['usage', '--all', '--json-v2'], ['usage', '--json-v2']])
   expect(await ui.find({ type: 'Text', text: /rate limited, try again later/ })).toBeDefined()
   // The last good numbers stay.
-  expect(await ui.find({ type: 'Text', text: /12% · 2d2h/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^12%$/ })).toBeDefined()
   expect((await ui.find({ key: 'look-up' }))?.text).toContain('Look up live')
   await ui.unmount()
 })
@@ -200,4 +212,12 @@ test("the machine's figures are read, or left out when they can't be", () => {
   const before = parseProcStat('cpu  10 0 10 70 10 0 0 0\n')
   expect(cpuBetween(before, parseProcStat('cpu  40 0 30 110 20 0 0 0\n'))).toBe(50)
   expect(cpuBetween(null, before)).toBeNull()
+})
+
+test('a ring is filled by its share, never past full, and empty at 0', () => {
+  const dash = (percent: number) => /stroke-dasharray="([\d.]+) ([\d.]+)"/.exec(ringSvg(percent, 'success'))?.slice(1).map(Number)
+  const [half = 0, whole = 0] = dash(50) ?? []
+  expect(Math.abs(half * 2 - whole) < 0.2).toBe(true)
+  expect(dash(140)).toEqual([whole, whole])
+  expect(dash(0)).toBeUndefined()
 })

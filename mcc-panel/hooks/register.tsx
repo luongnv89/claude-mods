@@ -7,6 +7,8 @@ import type { CpuTimes } from './machine'
 import {
   ago, firstError, flag, highest, isStale, parseHere, parseService, parseUsage, problemOf, spendOf, until,
 } from './mcc'
+import { RING_SIZE, ringSvg } from './ring'
+import type { RingTone } from './ring'
 
 const PANE = 'mcc-panel'
 const TITLE = 'mcc usage'
@@ -188,8 +190,9 @@ export const register: Register = on => {
     const now = await read($, view)
     const held = await read($, board)
     const accounts = held?.accounts ?? []
-    const isTerminal = e.surface === 'terminal'
-    const toneOf = (percent: number) => (percent >= 95 ? 'error' : percent >= 80 ? 'warning' : 'success')
+    // A terminal draws no SVG: there each limit is a bar.
+    const Svg = e.surface === 'terminal' ? null : $.ui.resolve(e).Svg
+    const toneOf = (percent: number): RingTone => (percent >= 95 ? 'error' : percent >= 80 ? 'warning' : 'success')
     const percentText = (percent: number) => `${Math.round(percent)}%${flag(Math.round(percent))}`
 
     if (e.props.placement === 'widget') {
@@ -207,26 +210,53 @@ export const register: Register = on => {
       )
     }
 
-    const meter = (label: string, percent: number, text: string, isOld = false) => (
+    type Gauge = { label: string; percent: number; left: string; isOld: boolean }
+    const gaugeOf = (label: string, limit: Limit | null): Gauge[] =>
+      limit ? [{ label, percent: limit.percent, left: until(limit.resetsAt, now.now), isOld: false }] : []
+
+    const bar = ({ label, percent, left, isOld }: Gauge) => (
       <Box alignItems="center" gap="sm">
         <Box width={6} flexShrink={0}><Text dimColor wrap="truncate-end">{label}</Text></Box>
-        <Box flexGrow={1} height={isTerminal ? 1 : 0.3} backgroundColor={isTerminal ? 'userMessageBackground' : 'promptBorder'}>
+        <Box flexGrow={1} height={1} backgroundColor="userMessageBackground">
           <Box
             width={`${Math.min(100, Math.max(0, Math.round(percent)))}%`}
-            height={isTerminal ? 1 : 0.3}
+            height={1}
             backgroundColor={isOld && percent < 80 ? 'inactive' : toneOf(percent)}
           />
         </Box>
         <Box width={14} flexShrink={0} justifyContent="flex-end">
-          <Text tabular dimColor={isOld && percent < 80}>{text}</Text>
+          <Text tabular dimColor={isOld && percent < 80}>{[percentText(percent), left].filter(Boolean).join(' · ')}</Text>
         </Box>
       </Box>
     )
 
-    const limitRow = (label: string, limit: Limit | null) =>
-      limit && meter(label, limit.percent, [percentText(limit.percent), until(limit.resetsAt, now.now)].filter(Boolean).join(' · '))
+    const gauges = (all: Gauge[]) => {
+      if (!Svg) return all.map(bar)
 
-    const accountRow = (account: Account) => {
+      return all.length > 0 && (
+        <Box flexWrap="wrap" rowGap="xs">
+          {all.map(({ label, percent, left, isOld }) => (
+            // Three to a line, so the same limit lines up from card to card.
+            <Box width="33%" alignItems="center" gap="xs">
+              <Box flexShrink={0}>
+                <Svg
+                  source={ringSvg(percent, isOld && percent < 80 ? 'inactive' : toneOf(percent))}
+                  alt={`${label}: ${Math.round(percent)}% used`}
+                  width={RING_SIZE}
+                  height={RING_SIZE}
+                />
+              </Box>
+              <Box flexDirection="column" flexShrink={1}>
+                <Text size="caption" weight="semibold" tabular dimColor={isOld && percent < 80}>{percentText(percent)}</Text>
+                <Text size="caption" dimColor tabular wrap="truncate-end">{[label, left].filter(Boolean).join(' · ')}</Text>
+              </Box>
+            </Box>
+          ))}
+        </Box>
+      )
+    }
+
+    const accountCard = (account: Account) => {
       const problem = problemOf(account, now.issues[account.name], now.now)
       const loginEndsAt = account.loginEndsAt ?? now.logins[account.name] ?? null
       const spend = account.isApiKey ? spendOf(account) : null
@@ -238,18 +268,22 @@ export const register: Register = on => {
         loginEndsAt && Date.parse(loginEndsAt) > now.now && !account.isApiKey && `login ends in ${until(loginEndsAt, now.now)}`,
       ].filter(Boolean)
 
+      const limits: Gauge[] = [
+        ...gaugeOf(account.isDevin ? '1d' : '5h', account.short),
+        ...gaugeOf('week', account.week),
+        ...account.models.map(model => ({
+          label: model.name.toLowerCase(), percent: model.percent, left: '', isOld: isStale(account.modelsUpdatedAt, now.now),
+        })),
+        ...(spend && spend.percent !== null ? [{ label: 'spend', percent: spend.percent, left: '', isOld: false }] : []),
+      ]
+
       return (
-        <Box flexDirection="column">
+        <Box flexDirection="column" paddingX="sm" paddingY="xs" borderStyle="round" borderColor={isHere ? 'success' : 'promptBorder'}>
           <Box gap="sm">
             <Text weight="semibold" color={isHere ? 'success' : undefined}>{isHere ? '► ' : ''}{account.name}</Text>
             {(kind || isHere) && <Text dimColor>{[kind, isHere && 'this folder'].filter(Boolean).join(' · ')}</Text>}
           </Box>
-          {limitRow(account.isDevin ? '1d' : '5h', account.short)}
-          {limitRow('week', account.week)}
-          {account.models.map(model => meter(
-            model.name.toLowerCase(), model.percent, percentText(model.percent), isStale(account.modelsUpdatedAt, now.now),
-          ))}
-          {spend && (spend.percent !== null ? meter('spend', spend.percent, percentText(spend.percent)) : null)}
+          {gauges(limits)}
           {spend && <Text dimColor>{spend.text}</Text>}
           {!spend && !problem && !account.short && !account.week && <Text dimColor>No limits reported.</Text>}
           {(account.overageUsd ?? 0) > 0 && <Text dimColor>Overage balance ${account.overageUsd?.toFixed(2)}</Text>}
@@ -292,7 +326,7 @@ export const register: Register = on => {
         {now.liveError && <Text color="error">Live lookup failed: {now.liveError}</Text>}
         {!held && !now.readError && <Text dimColor>Reading mcc's usage…</Text>}
         {held && accounts.length === 0 && <Text dimColor>mcc has no accounts yet. Add one with: mcc add</Text>}
-        {accounts.map(accountRow)}
+        {accounts.length > 0 && <Box flexDirection="column" gap={Svg ? 'xs' : 0}>{accounts.map(accountCard)}</Box>}
 
         {held && (
           <Box justifyContent="space-between" alignItems="center" gap="sm">
