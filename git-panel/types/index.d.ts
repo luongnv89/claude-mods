@@ -37,6 +37,8 @@ export type Issue = {
   updatedAt: string
 }
 
+export type Row = PullRequest | Issue
+
 export type Listing = {
   root: string
   repo: Repo | null
@@ -58,6 +60,9 @@ export type Service = 'operational' | 'degraded' | 'outage' | 'maintenance' | 'u
 
 export type Autopilot = { repo: string; checked: number[] }
 
+/** What is typed in each list's search field, as typed, for the repo at this URL. */
+export type Search = { repo: string; prs: string; issues: string }
+
 export type View = {
   tab: 'prs' | 'issues'
   /** A folder named with /git-panel <folder>; null follows the session. */
@@ -74,6 +79,8 @@ export type View = {
   notice: Notice | null
   /** Auto-pilot mode and the issues checked in it, for the repo at this URL; null when it's off. */
   autopilot: Autopilot | null
+  /** Null until something is typed, and again once another repo is shown. */
+  search: Search | null
   /** Whether the folder's repo is on github.com, the only host GitHub's status is for. */
   isOnGitHub: boolean
   /** GitHub's status and when it was asked for; null before the first answer. */

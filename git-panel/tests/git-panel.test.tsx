@@ -4,6 +4,7 @@ import type { TestBody } from 'claude-code/testing'
 
 import { excerpt, fitLabels, hasGitHubRemote } from '../hooks/github'
 import { desktopRequest } from '../hooks/launch'
+import { visibleRows } from '../hooks/rows'
 
 const PANE = {
   plugin: 'git-panel',
@@ -73,6 +74,7 @@ function world(on: On, w: World = {}) {
   const background: { argv: string[]; cwd?: string }[] = []
   const toasts: (string | undefined)[] = []
   const fetched: string[] = []
+  const focused: (string | undefined)[] = []
   const clock = mock.clock(on, { now: Date.parse('2026-01-03T00:00:00Z') })
   mock.env(on, { HOME: '/home/me' })
   // Played here rather than by `mock.store`, so that a test can look into it.
@@ -96,6 +98,11 @@ function world(on: On, w: World = {}) {
     const { status = 200, text } = typeof own === 'string' ? { text: JSON.stringify({ status: { indicator: own } }) } : own
 
     return { value: { status, ok: status === 200, headers: {}, text } }
+  })
+  on('ui.focus', { plugin: '*' }, (_, e) => {
+    focused.push(e.element)
+
+    return {}
   })
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
@@ -168,7 +175,7 @@ function world(on: On, w: World = {}) {
   })
   const acts = () => ran.filter(argv => ['merge', 'close'].includes(argv[2] ?? ''))
 
-  return { clock, prompts, started, background, toasts, ran, acts, kept, fetched }
+  return { clock, prompts, started, background, toasts, ran, acts, kept, fetched, focused }
 }
 
 const START = { cwd: '/work/app', surface: 'desktop', isInteractive: true } as const
@@ -1185,4 +1192,161 @@ test('github.com is told from its look-alikes in any form of remote', () => {
   ]) expect([url, hasGitHubRemote(remote(url))]).toEqual([url, false])
   expect(hasGitHubRemote(remote('git@gitlab.com:acme/app.git') + remote('https://github.com/acme/app', 'mirror'))).toBe(true)
   expect(hasGitHubRemote('')).toBe(false)
+})
+
+const TITLES = ['Keep the sidebar open', 'Open links in a new tab', 'Fix the Sidebar color']
+/** Both lists hold these titles, numbered from 1; the pull requests end in "PR". */
+const titled = (titles: () => string[] = () => TITLES) => (args: string[]) => args[1] !== 'list' ? undefined : {
+  stdout: JSON.stringify(titles().map((title, i) => args[0] === 'pr' ? pr(i + 1, { title: `${title} PR` }) : { ...issue(i + 1), title })),
+}
+type Ui = Pick<Awaited<ReturnType<typeof open>>, 'find' | 'findAll' | 'input'>
+const typeIn = (ui: Ui, tab: 'prs' | 'issues', text: string) => ui.input({ key: `search-${tab}`, text, kind: 'change' })
+const rowsOf = async (ui: Ui) =>
+  (await ui.findAll({ type: 'Link', text: /^#/ })).map(one => Number(/^#(\d+)/.exec(one.text)?.[1]))
+const fieldOf = async (ui: Ui, tab: 'prs' | 'issues') => (await ui.find({ key: `search-${tab}` }))?.props.value
+
+for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+  test(`typing narrows the list, and Clear brings it back, on ${surface}`, async ($, on) => {
+    const w = world(on, { gh: titled() })
+    await $.session.start({ ...START, surface })
+    await w.clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ key: 'clear-search' })).toBeUndefined()
+
+    await typeIn(ui, 'prs', 'OPEN side')
+    expect(await rowsOf(ui)).toEqual([1])
+    expect(await ui.find({ type: 'Text', text: '1 of 3 pull requests match' })).toBeDefined()
+    // The tab still counts the whole list.
+    expect((await ui.find({ key: 'tab-prs' }))?.props.label).toBe('Pull requests 3')
+
+    await ui.press({ key: 'clear-search' })
+    expect(w.focused).toEqual(['search-prs'])
+    expect(await rowsOf(ui)).toEqual([1, 2, 3])
+    expect(await fieldOf(ui, 'prs')).toBe('')
+    expect(await ui.find({ key: 'clear-search' })).toBeUndefined()
+    await ui.unmount()
+  })
+}
+
+for (const [text, found] of [
+  ['', [1, 2, 3]], ['  ', [1, 2, 3]], ['sidebar', [1, 3]], ['open  KEEP ', [1]], ['side col', [3]], ['open color', []],
+  // The number isn't in the title, and a sign is only a sign.
+  ['#1', []], ['.*', []],
+] as const) {
+  test(`the words "${text}" find ${found.length ? found.join(', ') : 'nothing'}`, () => {
+    const rows = TITLES.map((title, i) => ({ ...issue(i + 1), title, description: 'color', author: 'bob', labels: [] }))
+    expect(visibleRows(rows, text).map(row => row.number)).toEqual([...found])
+  })
+}
+
+test('an accented letter is found in either of its two forms', () => {
+  const row = { ...issue(1), title: 'Sửa lỗi'.normalize('NFD'), description: '', author: 'bob', labels: [] }
+  expect(visibleRows([row], 'LỖI'.normalize('NFC'))).toHaveLength(1)
+})
+
+test('each list keeps its own search, as typed, also through a refresh and Enter', async ($, on) => {
+  const ui = await open($, world(on, { gh: titled() }))
+  await typeIn(ui, 'prs', 'links ')
+  await ui.press({ key: 'tab-issues' })
+  expect(await rowsOf(ui)).toEqual([1, 2, 3])
+  await ui.input({ key: 'search-issues', text: 'color' })
+  expect(await rowsOf(ui)).toEqual([3])
+  await ui.press({ key: 'refresh' })
+  expect(await rowsOf(ui)).toEqual([3])
+
+  await ui.press({ key: 'tab-prs' })
+  expect(await rowsOf(ui)).toEqual([2])
+  expect(await fieldOf(ui, 'prs')).toBe('links ')
+  await ui.press({ key: 'clear-search' })
+  await ui.press({ key: 'tab-issues' })
+  expect(await rowsOf(ui)).toEqual([3])
+  await ui.unmount()
+})
+
+test('a search that finds nothing says so, and an empty list is not taken for one', async ($, on) => {
+  let titles = TITLES
+  const ui = await open($, world(on, { gh: titled(() => titles) }))
+  await ui.press({ key: 'tab-issues' })
+  await typeIn(ui, 'issues', 'nowhere')
+  expect(await rowsOf(ui)).toEqual([])
+  expect(await ui.find({ type: 'Text', text: 'None of 3 issues match' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /No open issues/ })).toBeUndefined()
+
+  titles = []
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: 'No open issues.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /match/ })).toBeUndefined()
+  await ui.press({ key: 'clear-search' })
+  expect(await ui.find({ key: 'search-issues' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('another repo drops the search, and one that cannot be read keeps it', async ($, on) => {
+  let name = 'app'
+  let isDown = false
+  const w = world(on, {
+    gh: args => isDown ? { exitCode: 1, stderr: 'offline' } : twoRepos(() => name)(args) ?? titled()(args),
+  })
+  const ui = await open($, w)
+  await typeIn(ui, 'prs', 'links')
+  await ui.press({ key: 'tab-issues' })
+  await typeIn(ui, 'issues', 'color')
+
+  isDown = true
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ type: 'Text', text: /offline/ })).toBeDefined()
+  isDown = false
+  await ui.press({ key: 'refresh' })
+  expect(await rowsOf(ui)).toEqual([3])
+
+  // Nor is it there on coming back.
+  for (name of ['other', 'app']) {
+    await ui.press({ key: 'refresh' })
+    for (const tab of ['issues', 'prs'] as const) {
+      await ui.press({ key: `tab-${tab}` })
+      expect(await rowsOf(ui)).toEqual([1, 2, 3])
+      expect(await fieldOf(ui, tab)).toBe('')
+    }
+  }
+  await ui.unmount()
+})
+
+test('a search takes back the question of a row, which it may hide', async ($, on) => {
+  const w = world(on, { gh: titled() })
+  const ui = await open($, w)
+  await typeIn(ui, 'prs', 'sidebar')
+  await ui.press({ key: 'merge-1' })
+  // Enter on the same words hides nothing.
+  await ui.input({ key: 'search-prs', text: 'sidebar' })
+  expect(await ui.find({ key: 'confirm-merge-1' })).toBeDefined()
+  await typeIn(ui, 'prs', 'links')
+  await ui.press({ key: 'clear-search' })
+  expect(await ui.find({ key: 'merge-1' })).toBeDefined()
+  expect(await ui.find({ key: 'confirm-merge-1' })).toBeUndefined()
+  expect(w.acts()).toEqual([])
+  await ui.unmount()
+})
+
+test('a checked issue that the search hides is counted as hidden, and started', async ($, on) => {
+  const w = world(on, { commands: SKILLS, desktop: DESKTOP, gh: titled() })
+  const ui = await open($, w)
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'autopilot' })
+  await ui.press({ key: 'check-1' })
+  await ui.press({ key: 'check-2' })
+  expect(await ui.find({ type: 'Text', text: '2 checked' })).toBeDefined()
+  await typeIn(ui, 'issues', 'sidebar')
+  expect(await ui.find({ type: 'Text', text: '2 checked, 1 hidden by the search' })).toBeDefined()
+  expect((await ui.find({ key: 'autopilot-start' }))?.props.label).toBe('Start 2')
+  await ui.press({ key: 'autopilot-start' })
+  expect(w.started.map(e => e.name)).toEqual(['autopilot-1-2'])
+  await ui.unmount()
+})
+
+test('a full list says that no more than it holds is searched', async ($, on) => {
+  const ui = await open($, world(on, { gh: titled(() => Array(50).fill('Same')) }))
+  expect(await ui.find({ type: 'Text', text: 'The 50 most recent pull requests; the rest are on GitHub.' })).toBeDefined()
+  await typeIn(ui, 'prs', 'nowhere')
+  expect(await ui.find({ type: 'Text', text: 'Only the 50 most recent pull requests are searched; the rest are on GitHub.' })).toBeDefined()
+  await ui.unmount()
 })
