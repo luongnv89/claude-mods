@@ -1408,7 +1408,8 @@ test('a row shows what its list is sorted by', async ($, on) => {
   // The label that places the row comes first.
   expect(await says(/^● Bug {2}● ui$/)).toBe(true)
   await ui.select({ key: 'order-prs', value: 'oldest' })
-  expect(await says(/ann · b2 · opened 2d ago/)).toBe(true)
+  // Before the branch, which can be long enough to be cut.
+  expect(await says(/^ann · opened 2d ago · b2$/)).toBe(true)
 
   await ui.press({ key: 'tab-issues' })
   expect(await says(/assigned/)).toBe(false)

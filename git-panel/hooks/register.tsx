@@ -594,7 +594,9 @@ export const register: Register = on => {
         <Box flexDirection="column">
           {heading(pr)}
           <Text dimColor wrap="truncate-end">
-            {pr.author} · {pr.branch} · {ageOf(pr, now.order.prs)}
+            {/* A long branch is what gets cut, never the age the list is sorted by. */}
+            {pr.author} · {(now.order.prs === 'oldest'
+              ? [ageOf(pr, 'oldest'), pr.branch] : [pr.branch, ageOf(pr, now.order.prs)]).join(' · ')}
           </Text>
           {now.order.prs === 'label' && pr.labels.length > 0 && labelLine(sortLabels(pr.labels))}
           <Box justifyContent="space-between" alignItems="center" gap="sm" flexWrap="wrap">
