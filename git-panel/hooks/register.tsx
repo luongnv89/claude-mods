@@ -31,7 +31,7 @@ const EMPTY_VIEW: View = {
   tab: 'prs', folder: null, isLoading: false, ask: null, busy: null,
   starting: [], results: {}, occupied: [], notice: null, autopilot: null,
 }
-const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-2' })
+const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-3' })
 const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-4' })
 
 type $ = EngineInterface
@@ -482,10 +482,13 @@ export const register: Register = on => {
       return result && !isStarting(kind, number) && <Text color={COLOR[result.tone]}>{result.text}</Text>
     }
 
+    // One link, not two: a terminal without links writes the address after each.
     const heading = (item: PullRequest | Issue) => (
-      <Box gap="sm">
-        <Box flexShrink={0}><Link href={item.url} label={`#${item.number}`} /></Box>
-        <Box flexShrink={1}><Text weight="medium" maxLines={2}>{item.title}</Text></Box>
+      <Box flexDirection="column">
+        <Text weight="medium" maxLines={2}><Link href={item.url} label={`#${item.number} ${item.title}`} /></Text>
+        <Text dimColor={!item.description} wrap="truncate-end" maxLines={1}>
+          {item.description || 'No description'}
+        </Text>
       </Box>
     )
 
@@ -497,7 +500,7 @@ export const register: Register = on => {
         <Box flexDirection="column">
           {heading(pr)}
           <Text dimColor wrap="truncate-end">
-            {pr.author} · {pr.branch} · {age(pr.createdAt, list?.fetchedAt ?? 0)}
+            {pr.author} · {pr.branch} · {age(pr.updatedAt, list?.fetchedAt ?? 0)}
           </Text>
           <Box justifyContent="space-between" alignItems="center" gap="sm" flexWrap="wrap">
             <Text color={COLOR[pr.tone]}>{MARK[pr.tone]} {pr.state}</Text>
@@ -601,7 +604,7 @@ export const register: Register = on => {
         <Box flexDirection="column">
           {heading(issue)}
           <Text dimColor wrap="truncate-end">
-            {issue.author} · {age(issue.createdAt, list?.fetchedAt ?? 0)}
+            {issue.author} · {age(issue.updatedAt, list?.fetchedAt ?? 0)}
           </Text>
           {issue.labels.length > 0 && labelLine(issue.labels)}
           {piloted ? (

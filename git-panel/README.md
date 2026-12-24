@@ -8,6 +8,7 @@ acme/app                             [ Refresh ]
 [ Pull requests 3 ] [ Issues 8 ]
 
 #42 Keep the sidebar open after a reload
+Reloading the window closed the sidebar, even when…
 ann · fix/sidebar-reload · 2d
 ✓ Checks passed             [ Review ] [ Merge ]
 ```
@@ -34,6 +35,8 @@ The panel opens when a session starts, on the list you chose last in any session
 | `/git-panel .` | Goes back to the session's own folder |
 
 While the panel has the keyboard, `1` and `2` switch tabs, `r` refreshes, and on the issues `p` turns Auto-pilot on or off and `s` starts it. The lists hold up to 50 pull requests and 50 issues. They refresh every 2 minutes, after each turn, and when you press **Refresh**.
+
+Each row links to its page on GitHub, and shows one line of its description, as plain text, and the time since its last update.
 
 Each pull request says where it stands, in words and with a mark:
 
