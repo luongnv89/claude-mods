@@ -1601,6 +1601,7 @@ for (const [why, gh] of [
       await ui.select({ key: 'status-issues', value })
       expect(await rowsOf(ui)).toEqual([5, 4, 3, 2, 1])
       expect(await ui.find({ type: 'Text', text: UNTOLD })).toBeDefined()
+      expect(await ui.find({ key: 'clear-search' })).toBeDefined()
       // It isn't counted as a filter that is on.
       expect(await ui.find({ type: 'Text', text: /match$/ })).toBeUndefined()
     }

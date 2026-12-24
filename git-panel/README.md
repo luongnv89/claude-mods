@@ -65,7 +65,7 @@ Three filters, beside the sort, narrow a list further. A row must pass each one 
 | Status, for pull requests | Those that stand there, in the words of their row |
 | PR, for issues | Those that a listed pull request closes, and each row then says which; or those that none does |
 
-`None listed` means none of the open pull requests the panel lists, so at most the 50 most recent. When the panel can't tell which issues have a pull request, it says so and that filter hides none. That happens when the pull requests can't be read, or when `gh` is too old to say what they close.
+`None listed` means none of the open pull requests the panel lists, so at most the 50 most recent. When the panel can't tell which issues have a pull request, it says so and that filter hides none. That happens when the pull requests, or what they close, can't be read, as with a `gh` too old to say.
 
 For a repo on github.com, the line under its name is GitHub's own status, from [githubstatus.com](https://www.githubstatus.com), so that an outage isn't mistaken for a problem with the repo:
 
