@@ -155,7 +155,8 @@ async function merge($: $, number: number) {
   const ran = await gh($, mergeArgs(repo, list.repo.method, number, ask.head), root)
   // What GitHub says of it, not gh's exit code: a queue or auto-merge leaves it open.
   const seen = await gh($, prStateArgs(repo, number), root)
-  const isMerged = seen.ok && /"state"\s*:\s*"MERGED"/.test(seen.stdout)
+  const state = seen.ok ? /"state"\s*:\s*"(\w+)"/.exec(seen.stdout)?.[1] : undefined
+  const isMerged = state === 'MERGED'
   if (isMerged) {
     await update($, listing, now => now && { ...now, prs: now.prs.filter(pr => pr.number !== number) })
   }
@@ -163,7 +164,9 @@ async function merge($: $, number: number) {
     busy: null,
     notice: isMerged ? { tone: 'good', text: `Merged #${number}.` }
       : !ran.ok ? { tone: 'bad', text: `Can't merge #${number}: ${ran.reason}` }
-      : { tone: 'wait', text: `Merge of #${number} accepted; it's waiting for its checks or the merge queue.` },
+      : state === 'OPEN'
+        ? { tone: 'wait', text: `Merge of #${number} accepted; it's waiting for its checks or the merge queue.` }
+      : { tone: 'wait', text: `Merge sent for #${number}; refreshing the list to see its state.` },
   })
   await refresh($)
 }
