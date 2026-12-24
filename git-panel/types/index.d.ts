@@ -43,6 +43,8 @@ export type Listing = {
 
 export type Ask = { kind: 'merge' | 'close'; number: number; head: string; at: number }
 
+export type Notice = { tone: Tone; text: string }
+
 export type View = {
   tab: 'prs' | 'issues'
   /** A folder named with /git-panel <folder>; null follows the session. */
@@ -50,11 +52,13 @@ export type View = {
   isLoading: boolean
   ask: Ask | null
   busy: { kind: 'merge' | 'close'; number: number } | null
-  /** Sessions being started, as `resolve-12`. */
+  /** Sessions being started, as `https://github.com/acme/app resolve-12`. */
   starting: string[]
+  /** How the last start of each item went, by the same key; shown in its row. */
+  results: Record<string, Notice>
   /** Folders the panel has started a session in, not in a worktree of its own. */
   occupied: string[]
-  notice: { tone: Tone; text: string } | null
+  notice: Notice | null
 }
 
 declare module 'claude-code' {

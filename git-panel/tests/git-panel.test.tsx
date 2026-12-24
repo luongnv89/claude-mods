@@ -27,13 +27,16 @@ const issue = (number: number) => ({
   author: { login: 'bob' }, labels: [{ name: 'bug' }], createdAt: '2026-01-01T00:00:00Z',
 })
 
+type Answer = { text: string; isError?: true } | { deny: string }
 type World = {
+  /** Where the chat's shell is, and its project; the same folder unless told apart. */
   cwd?: string
+  root?: string
   commands?: string[]
   gh?: (args: string[]) => { exitCode?: number; stdout?: string; stderr?: string } | undefined
   hasGhOnPath?: boolean
   /** What the desktop app's start tool answers; left out, there is no such tool. */
-  desktop?: { text: string; isError?: true } | { deny: string }
+  desktop?: Answer | ((name: unknown) => Answer | Promise<Answer>)
   /** What `claude --bg` answers. */
   claude?: { exitCode?: number; stdout?: string; stderr?: string }
   isDirty?: boolean
@@ -57,6 +60,7 @@ function world(on: On, w: World = {}) {
   on('ui.panes', () => ({ value: [{ id: 'git-panel', title: 'Git Panel', isShown: true, isFocused: false, isPlaced: true }] }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: w.cwd ?? '/work/app' }))
+  on('session.root', () => ({ value: w.root ?? w.cwd ?? '/work/app' }))
   on('session.info', () => ({ value: { transcriptPath: '', state: { status: w.status ?? 'idle' as const } } }))
   on('command.list', () => ({
     value: (w.commands ?? ['issue-resolver', 'issue-pr-review']).map(name => ({ name, description: '', source: 'user' as const })),
@@ -65,9 +69,10 @@ function world(on: On, w: World = {}) {
   on('tool.list', () => ({
     value: w.desktop ? [{ name: START_TOOL, description: '', isMcp: true }] : [],
   }) as never)
-  on('tool.call', (_, e) => {
-    started.push({ ...e })
-    const answer = w.desktop ?? { deny: 'no such tool' }
+  on('tool.call', async (_, e) => {
+    const call: Record<string, unknown> = { ...e }
+    started.push(call)
+    const answer = (typeof w.desktop === 'function' ? await w.desktop(call.name) : w.desktop) ?? { deny: 'no such tool' }
 
     return ('deny' in answer ? answer : { result: {}, ...answer }) as never
   })
@@ -308,6 +313,93 @@ test('outside a repo it says so, and /git-panel <folder> points it at one', asyn
   await w.clock.settle()
   await ui.press({ key: 'review-12' })
   expect(w.started.map(e => [e.name, e.cwd, worktreeAsked(e)])).toEqual([['review-12', '/home/me/code/app', false]])
+  await ui.unmount()
+})
+
+for (const [status, isShared] of [[undefined, true], ['busy', false]] as const) {
+  test(`after a shell cd to another repo, the ${status ?? 'idle'} chat's new session is for that one`, async ($, on) => {
+    const w = world(on, { cwd: '/work/other', root: '/work/app', desktop: DESKTOP, status })
+    const ui = await open($, w)
+    await ui.press({ key: 'review-12' })
+    expect(w.started.map(e => [e.cwd, worktreeAsked(e)])).toEqual([['/work/other', !isShared]])
+    await ui.unmount()
+  })
+}
+
+test('a chat busy elsewhere still keeps its own project folder', async ($, on) => {
+  const w = world(on, { cwd: '/work/other', root: '/work/app', desktop: DESKTOP, status: 'busy' })
+  const ui = await open($, w)
+  await $.command.run({
+    command: 'git-panel', args: '/work/app',
+    origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 },
+  })
+  await w.clock.settle()
+  await ui.press({ key: 'review-12' })
+  expect(w.started.map(e => [e.cwd, worktreeAsked(e)])).toEqual([[undefined, true]])
+  await ui.unmount()
+})
+
+for (const root of ['/none', '/broken']) {
+  test(`a project in ${root} does not keep a session from starting where the shell is`, async ($, on) => {
+    const w = world(on, { cwd: '/work/other', root, desktop: DESKTOP })
+    const ui = await open($, w)
+    await ui.press({ key: 'review-12' })
+    expect(w.started.map(e => [e.cwd, worktreeAsked(e)])).toEqual([['/work/other', false]])
+    await ui.unmount()
+  })
+}
+
+test('each item keeps the result of its own start', async ($, on) => {
+  const w = world(on, { desktop: name => (name === 'review-12' ? { deny: 'not now' } : DESKTOP) })
+  const ui = await open($, w)
+  const failure = { type: 'Text', text: /No session started for #12: not now/ } as const
+  await ui.press({ key: 'review-12' })
+  await ui.press({ key: 'review-13' })
+  expect(await ui.find({ type: 'Text', text: /Review of #13 started in a new session/ })).toBeDefined()
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'resolve-7' })
+  await ui.press({ key: 'refresh' })
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Text', text: /Resolve of #7 started in a new session/ })).toBeDefined()
+  // Merge has the shared line above the list; it takes nothing from the rows.
+  await ui.press({ key: 'tab-prs' })
+  await ui.press({ key: 'merge-13' })
+  expect(await ui.find(failure)).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Review of #13 started in a new session/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a result is not shown on the same number of another repo', async ($, on) => {
+  let name = 'acme/app'
+  const w = world(on, {
+    desktop: DESKTOP,
+    gh: args => args[0] === 'repo'
+      ? { stdout: JSON.stringify({ ...REPO, nameWithOwner: name, url: `https://github.com/${name}` }) } : undefined,
+  })
+  const ui = await open($, w)
+  const started = { type: 'Text', text: /Review of #12 started/ } as const
+  await ui.press({ key: 'review-12' })
+  expect(await ui.find(started)).toBeDefined()
+  name = 'acme/other'
+  await ui.press({ key: 'refresh' })
+  await w.clock.settle()
+  expect(await ui.find({ key: 'review-12' })).toBeDefined()
+  expect(await ui.find(started)).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a second press while a start is pending starts nothing more', async ($, on) => {
+  let answer = (_: Answer) => {}
+  const w = world(on, { desktop: () => new Promise<Answer>(resolve => { answer = resolve }) })
+  const ui = await open($, w)
+  const presses = [ui.press({ key: 'review-12' }), ui.press({ key: 'review-12' })]
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Text', text: /Starting…/ })).toBeDefined()
+  expect(w.started.length).toBe(1)
+  answer(DESKTOP)
+  await Promise.all(presses)
+  expect(w.started.length).toBe(1)
+  expect(await ui.find({ key: 'review-12' })).toBeDefined()
   await ui.unmount()
 })
 
