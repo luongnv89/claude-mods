@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Ask, Issue, Listing, Notice, PullRequest, Repo, Service, View } from '../types'
+import type { Ask, Issue, Listing, Notice, PullRequest, Repo, Row, Service, View } from '../types'
 import {
   ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS,
   age, closeArgs, firstLine, fitLabels, hasGitHubRemote, isGitHubUrl, mergeArgs, parseIssues, parsePrs, parseRepo,
@@ -13,6 +13,7 @@ import {
   proposalRequest, refsOf,
 } from './launch'
 import type { Job } from './launch'
+import { searchAfter, searchOf, visibleRows } from './rows'
 
 const PANE = 'git-panel'
 const TITLE = 'Git Panel'
@@ -41,11 +42,11 @@ const SERVICES: Record<Service, { mark: string; word: string; color: string }> =
 
 const EMPTY_VIEW: View = {
   tab: 'prs', folder: null, isLoading: false, ask: null, busy: null,
-  starting: [], results: {}, occupied: [], notice: null, autopilot: null,
+  starting: [], results: {}, occupied: [], notice: null, autopilot: null, search: null,
   isOnGitHub: false, service: null,
 }
 const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-3' })
-const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-5' })
+const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-6' })
 
 type $ = EngineInterface
 type Ran = { ok: boolean; stdout: string; reason: string }
@@ -178,13 +179,27 @@ async function refresh($: $) {
   }))
   if (mine !== newest) return
   await update($, listing, () => next)
-  await update($, view, now => ({ ...now, isLoading: false, autopilot: afterRefresh(now.autopilot, next) }))
+  await update($, view, now => ({
+    ...now,
+    isLoading: false,
+    autopilot: afterRefresh(now.autopilot, next),
+    search: searchAfter(now.search, next.repo),
+  }))
   if (!next.repo) return
   const isThere = isGitHubUrl(next.repo.url)
   if (onGitHub.get(next.root) === isThere) return
   onGitHub.set(next.root, isThere)
   void readService($, folder, mine)
 }
+
+/** Kept as typed, so that a redraw never changes what the field holds. */
+const searchFor = ($: $, repo: Repo, tab: View['tab'], text: string) =>
+  update($, view, now => {
+    const search = searchOf(now.search, repo) ?? { repo: repo.url, prs: '', issues: '' }
+
+    // The row that asks may be about to leave the list, and its question with it.
+    return search[tab] === text ? now : { ...now, ask: null, search: { ...search, [tab]: text } }
+  })
 
 const isOpen = async ($: $) => (await $.ui.panes()).some(pane => pane.id === PANE)
 const openPane = ($: $) => $.ui.open({ id: PANE, title: TITLE, columns: 48 })
@@ -461,9 +476,14 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Link, Text } = $.ui.resolve(e)
+    const { Box, Button, Input, Link, Text } = $.ui.resolve(e)
     const list = await read($, listing)
     const now = await read($, view)
+    const search = searchOf(now.search, list?.repo ?? null)
+    const visible = {
+      prs: visibleRows(list?.prs ?? [], search?.prs ?? ''),
+      issues: visibleRows(list?.issues ?? [], search?.issues ?? ''),
+    }
 
     if (e.props.placement === 'widget') {
       return (
@@ -538,7 +558,7 @@ export const register: Register = on => {
     }
 
     // One link, not two: a terminal without links writes the address after each.
-    const heading = (item: PullRequest | Issue) => (
+    const heading = (item: Row) => (
       <Box flexDirection="column">
         <Text weight="medium" maxLines={2}><Link href={item.url} label={`#${item.number} ${item.title}`} /></Text>
         <Text dimColor={!item.description} wrap="truncate-end" maxLines={1}>
@@ -604,6 +624,8 @@ export const register: Register = on => {
       if (!repo) return null
       if (isStarting('autopilot')) return <Text dimColor>Starting auto-pilot…</Text>
       const said = outcome('autopilot')
+      // They start all the same, so that Start's count never changes with the search.
+      const unseen = checked.filter(number => !visible.issues.some(issue => issue.number === number)).length
       if (!piloted) {
         if (!issues.length) return said || null
 
@@ -618,7 +640,10 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column">
           <Box justifyContent="space-between" alignItems="center" gap="sm" flexWrap="wrap">
-            <Text>{checked.length ? `${checked.length} checked` : 'Check the issues to work on.'}</Text>
+            <Text>
+              {checked.length ? `${checked.length} checked` : 'Check the issues to work on.'}
+              {unseen > 0 && `, ${unseen} hidden by the search`}
+            </Text>
             <Box gap="sm">
               <Button key="autopilot-cancel" label="Cancel" hotkey="p" onPress={() => patch($, { autopilot: null })} />
               {checked.length > 0 && (
@@ -676,6 +701,36 @@ export const register: Register = on => {
       )
     }
 
+    const searchBar = (repo: Repo, tab: View['tab'], noun: string) => {
+      const text = search?.[tab] ?? ''
+      const total = list?.[tab].length ?? 0
+      const found = visible[tab].length
+      const type = (typed: string) => searchFor($, repo, tab, typed)
+      if (!total && !text) return null
+
+      return (
+        <Box flexDirection="column">
+          <Input
+            key={`search-${tab}`}
+            label="Search"
+            placeholder="words of a title"
+            value={text}
+            submitLabel="search"
+            onInput={type}
+            onSubmit={type}
+          />
+          {text !== '' && (
+            <Box justifyContent="space-between" alignItems="center" gap="sm">
+              <Text dimColor>
+                {total > 0 && `${found || 'None'} of ${total} ${noun} match`}
+              </Text>
+              <Button key="clear-search" label="Clear" onPress={() => type('')} />
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
     const service = now.service && SERVICES[now.service.state]
     const rows = now.tab === 'prs' ? (list?.prs ?? []) : (list?.issues ?? [])
     const rowsError = now.tab === 'prs' ? list?.prsError : list?.issuesError
@@ -722,10 +777,16 @@ export const register: Register = on => {
         {list?.repo && rowsError && <Text color="error">{rowsError}</Text>}
         {list?.repo && !rowsError && rows.length === 0 && <Text dimColor>No open {noun}.</Text>}
 
-        {list?.repo && now.tab === 'prs' && list.prs.map(prRow)}
+        {list?.repo && searchBar(list.repo, now.tab, noun)}
+        {list?.repo && now.tab === 'prs' && visible.prs.map(prRow)}
         {list?.repo && now.tab === 'issues' && autopilotBar(list)}
-        {list?.repo && now.tab === 'issues' && list.issues.map(issueRow)}
-        {rows.length === LIMIT && <Text dimColor>The {LIMIT} most recent {noun}; the rest are on GitHub.</Text>}
+        {list?.repo && now.tab === 'issues' && visible.issues.map(issueRow)}
+        {rows.length === LIMIT && (
+          <Text dimColor>
+            {search?.[now.tab] ? `Only the ${LIMIT} most recent ${noun} are searched` : `The ${LIMIT} most recent ${noun}`};
+            the rest are on GitHub.
+          </Text>
+        )}
       </Box>
     )
   })
