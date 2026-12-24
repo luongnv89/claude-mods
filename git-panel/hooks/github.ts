@@ -2,6 +2,9 @@
 import type { Issue, Label, MergeMethod, PullRequest, Repo, Tone } from '../types'
 
 export const LIMIT = 50
+// A body can be 64 kB, and $.process.run keeps 4 MiB of what gh writes: enough of
+// each is left for a line of it, past a long template.
+const CUT_BODIES = 'map(.body = (.body // "")[0:8000])'
 
 export const REPO_ARGS = [
   'repo', 'view', '--json',
@@ -10,10 +13,12 @@ export const REPO_ARGS = [
 export const PR_ARGS = [
   'pr', 'list', '--limit', String(LIMIT), '--json',
   'number,title,body,url,author,isDraft,headRefName,headRefOid,updatedAt,reviewDecision,statusCheckRollup,mergeable',
+  '--jq', CUT_BODIES,
 ]
 export const ISSUE_ARGS = [
   'issue', 'list', '--limit', String(LIMIT), '--json',
   'number,title,body,url,author,labels,updatedAt',
+  '--jq', CUT_BODIES,
 ]
 
 /** `host/owner/name`, so an action lands on the repo that was listed. */
@@ -61,15 +66,19 @@ type RawIssue = RawItem & { labels?: { name?: string; color?: string }[] | null 
 const clean = (text: string | undefined) =>
   (text ?? '').replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]+/g, ' ').trim()
 
-// What a row can show of a description, and how much of one is read for it: a
-// body can be 64 kB, and the panel keeps up to 100 of them.
+// What a row can show of a description, and how much of its prose is read for that.
 const EXCERPT = 300
 const EXCERPT_SOURCE = 2000
 
 // Found in one pass, so that a mark inside one of them is not taken for another's:
-// a comment, a block of code (left open, either runs to the end, as on GitHub), a
-// code span, and an escaped character.
-const LITERAL = /<!--[\s\S]*?(?:-->|$(?![\s\S]))|^[ \t]*(`{3,}(?!`)|~{3,}(?!~)).*\n[\s\S]*?(?:^[ \t]*\1.*$|$(?![\s\S]))|(?<!`)(`{1,2})(?!`)((?:.|\n(?!\n))+?)(?<!`)\2(?!`)|\\([!-/:-@[-`{-~])/gm
+// a comment, a block of code, in a list or a quote too (left open, either runs to
+// the end, as on GitHub), a code span, and an escaped character.
+const LITERAL = new RegExp([
+  /<!--[\s\S]*?(?:-->|$(?![\s\S]))/,
+  /^(?:[ \t]*(?:>|[-*+]|\d+[.)]))*[ \t]*(`{3,}(?!`)(?=[^`\n]*$)|~{3,}(?!~)).*$[\s\S]*?(?:^[ \t>]*\1[`~]*[ \t]*$|$(?![\s\S]))/,
+  /(?<!`)(`+)(?!`)((?:.|\n(?!\n))+?)(?<!`)\2(?!`)/,
+  /\\([!-/:-@[-`{-~])/,
+].map(one => one.source).join('|'), 'gm')
 const ENTITY: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' }
 
 /**
@@ -80,21 +89,22 @@ export function excerpt(body: string | null | undefined): string {
   // Code spans and escaped characters are put back at the end, as they are.
   const kept: string[] = []
   const text = (body ?? '')
-    .replace(/\0/g, '')
+    .replace(/[\x01\x02]/g, '')
     .replace(/\r\n?/g, '\n')
     .replace(LITERAL, (_, _fence, _ticks, code?: string, escaped?: string) => {
       const literal = code ?? escaped
 
-      return literal === undefined ? ' ' : `\0${kept.push(literal) - 1}\0`
+      return literal === undefined ? ' ' : `\x01${kept.push(literal) - 1}\x02`
     })
-    .slice(0, EXCERPT_SOURCE)
-    .replace(/!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])/g, ' ')
-    .replace(/^ {0,3}\[[^\]]+\]:.*$/gm, '')
-    .replace(/\[([^\]]*)\](?:\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])/g, '$1')
+    .replace(/!\[[^[\]]*\](?:\([^()]*(?:\([^()]*\)[^()]*)*\)|\[[^[\]]*\])/g, ' ')
     .replace(/<(https?:[^\s<>]+)>/gi, '$1')
     // A tag within a word or before a full stop leaves no gap; any other does.
     .replace(/<\/?(?:a|b|code|em|i|kbd|span|strong|sub|sup)\b[^<>]*>/gi, '')
     .replace(/<\/?[a-z][^<>]*>/gi, ' ')
+    .slice(0, EXCERPT_SOURCE)
+    .replace(/\x01\d*$/, '')
+    .replace(/^ {0,3}\[[^\]]+\]:.*$/gm, '')
+    .replace(/\[([^\]]*)\](?:\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])/g, '$1')
     .replace(/^(?:[ \t]*>)+/gm, '')
     .replace(/^[ \t]*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/gim, '')
     .replace(/^ {0,3}#{1,6}(?:[ \t].*)?$/gm, '')
@@ -106,7 +116,7 @@ export function excerpt(body: string | null | undefined): string {
     .replace(/\*(?=\S)([^*]*?\S)\*/g, '$1')
     .replace(/(?<!\w)_(?=\S)([^_]*?\S)_(?!\w)/g, '$1')
     .replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_, name: string) => ENTITY[name] ?? '')
-    .replace(/\0(\d+)\0/g, (_, i: string) => kept[Number(i)] ?? '')
+    .replace(/\x01(\d+)\x02/g, (_, i: string) => kept[Number(i)] ?? '')
 
   return [...clean(text).replace(/\s+/g, ' ')].slice(0, EXCERPT).join('')
 }

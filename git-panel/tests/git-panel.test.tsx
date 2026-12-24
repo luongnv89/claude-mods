@@ -545,6 +545,9 @@ test('a row links to its page, and shows a line of its description and its last 
   })
   await $.session.start(START)
   await w.clock.settle()
+  // Whole bodies could pass what `$.process.run` keeps, and then no list would show.
+  const lists = w.ran.filter(argv => argv[2] === 'list')
+  expect(lists.map(argv => argv[argv.indexOf('--jq') + 1])).toEqual(Array(2).fill('map(.body = (.body // "")[0:8000])'))
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
 
   for (const [tab, path, meta] of [['prs', 'pull', 'ann · b1 · 3h'], ['issues', 'issues', 'bob · 3h']] as const) {
@@ -571,6 +574,8 @@ const BODIES: [what: string, body: string | null, line: string][] = [
   ['headings and rules', '# One\ntext\n### Two\n---\nmore\n====', 'text more'],
   ['a block of code', 'Run:\n```sh\nrm -rf <!-- x\n```\nthen look', 'Run: then look'],
   ['a block of code left open', 'Run:\n~~~\nrm -rf', 'Run:'],
+  ['a block of code in a list and in a quote', '1. ```sh\n   npm i\n   ```\n2. Then open it\n\n> ```\n> code\n> ```\n\nreply', 'Then open it reply'],
+  ['a code span as long as a fence', '```npm install```\nfails, and ```x``` too', 'npm install fails, and x too'],
   ['lists and quotes', '> [!NOTE]\n> said\n\n* a\n  1. b\n- [x] c', 'said a b c'],
   ['a table', '| a | b |\n| --- | :-: |\n| c | d |', 'a b c d'],
   ['emphasis', '**bold *and* more** __so__ _it_ ~~is~~ *not*', 'bold and more so it is not'],
@@ -587,6 +592,11 @@ for (const [what, body, line] of BODIES) {
     expect(excerpt(body)).toBe(line)
   })
 }
+
+test('prose after a wall of images is found', () => {
+  const image = '<img width="1512" height="982" alt="Screenshot" src="https://github.com/user-attachments/assets/0f9e8d7c" />\n'
+  expect(excerpt(`${image.repeat(40)}It crashes.`)).toBe('It crashes.')
+})
 
 test('a long description is cut, and never inside a character', () => {
   expect(excerpt('🚀'.repeat(5000))).toBe('🚀'.repeat(300))
