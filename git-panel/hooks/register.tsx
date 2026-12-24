@@ -20,6 +20,8 @@ const DOUBLE_CLICK_MS = 400
 // Long enough to read where the new session is.
 const TOAST_MS = 10_000
 const IDD_URL = 'https://luongnv.com/idd'
+// The list chosen last, in the store that all sessions share.
+const TAB = 'tab'
 const COLOR = { good: 'success', wait: 'warning', bad: 'error', held: 'inactive', none: 'inactive' } as const
 // One shape for each state, so that it reads without color too.
 const MARK = { good: '✓', wait: '◷', bad: '✗', held: '◌', none: '○' } as const
@@ -36,6 +38,18 @@ type Ran = { ok: boolean; stdout: string; reason: string }
 
 const reasonOf = (error: unknown) => firstLine(error instanceof Error ? error.message : String(error))
 const patch = ($: $, change: Partial<View>) => update($, view, now => ({ ...now, ...change }))
+
+// A store that can't be read or written costs only the choice: the panel works without it.
+async function lastTab($: $): Promise<View['tab']> {
+  const kept = await $.store.get(TAB).catch(() => undefined)
+
+  return kept === 'prs' || kept === 'issues' ? kept : (await read($, view)).tab
+}
+
+async function chooseTab($: $, tab: View['tab']) {
+  await patch($, { tab, ask: null })
+  await $.store.set(TAB, tab).catch(() => undefined)
+}
 
 // An app-launched session may not have Homebrew on its PATH. Found once, by a
 // harmless call, so that no merge is ever tried twice under two names.
@@ -334,7 +348,9 @@ export const register: Register = on => {
       immediate: true,
     })
     // What was running under an earlier copy of this module is gone with it.
-    await patch($, { isLoading: false, ask: null, busy: null, starting: [], results: {}, notice: null })
+    await patch($, {
+      tab: await lastTab($), isLoading: false, ask: null, busy: null, starting: [], results: {}, notice: null,
+    })
     void openPane($)
     void refresh($)
     $.clock.every(REFRESH_MS, async () => {
@@ -382,7 +398,7 @@ export const register: Register = on => {
         label={label}
         hotkey={hotkey}
         variant={now.tab === tab ? 'primary' : 'secondary'}
-        onPress={() => patch($, { tab, ask: null })}
+        onPress={() => chooseTab($, tab)}
       />
     )
 
