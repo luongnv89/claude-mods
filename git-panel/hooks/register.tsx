@@ -17,6 +17,8 @@ const TITLE = 'Git Panel'
 const REFRESH_MS = 120_000
 // A second press sooner than this is a double click, not an answer.
 const DOUBLE_CLICK_MS = 400
+// Long enough to read where the new session is.
+const TOAST_MS = 10_000
 const IDD_URL = 'https://luongnv.com/idd'
 const COLOR = { good: 'success', wait: 'warning', bad: 'error', held: 'inactive', none: 'inactive' } as const
 // One shape for each state, so that it reads without color too.
@@ -213,11 +215,12 @@ async function claimFolder($: $, root: string, isChatHere: boolean): Promise<boo
  */
 async function launch($: $, job: Job, isInPlace: boolean, isOwn: boolean): Promise<string> {
   if ((await $.tool.list()).some(tool => tool.name === START_TOOL)) {
-    const ran = await $.tool.call(desktopRequest(job, isInPlace, isOwn ? undefined : job.root))
+    const request = desktopRequest(job, isInPlace, isOwn ? undefined : job.root)
+    const ran = await $.tool.call(request)
     if (ran.deny !== undefined) throw new Error(ran.deny)
     if (ran.isError || !desktopId(ran.text ?? '')) throw new Error(firstLine(ran.text ?? '') || 'the app gave no reason')
 
-    return 'Open it from the sidebar.'
+    return `It's "${request.title}", under this chat in the sidebar.`
   }
   const ran = await $.process.run(backgroundArgs(job, isInPlace, await $.clock.now()), { cwd: job.root, timeoutMs: 60_000 })
   const id = backgroundId(ran.stdout)
@@ -242,10 +245,11 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo) {
   const list = await read($, listing)
   // The numbers are `from`'s: in a repo listed since the press they'd be other items.
   if (list?.repo?.url !== from.url) {
+    const text = `No session started for ${refs}: ${from.name} is no longer listed`
+    $.ui.toast(text, { timeoutMs: TOAST_MS })
+
     // No row is left to say it in.
-    return void (await patch($, {
-      ask: null, notice: { tone: 'bad', text: `No session started for ${refs}: ${from.name} is no longer listed` },
-    }))
+    return void (await patch($, { ask: null, notice: { tone: 'bad', text } }))
   }
   const { repo, root } = list
   const key = keyOf(repo, kind, numbers[0])
@@ -277,6 +281,8 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo) {
   } catch (error) {
     result = { tone: 'bad', text: `No session started for ${refs}: ${reasonOf(error)}` }
   }
+  // The app stays on this chat, and the panel's own line may be scrolled out of view.
+  $.ui.toast(result.text, { timeoutMs: TOAST_MS })
   await update($, view, now => ({
     ...now,
     starting: now.starting.filter(one => one !== key),
