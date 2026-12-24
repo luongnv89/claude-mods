@@ -21,7 +21,7 @@ ann · fix/sidebar-reload · 2d
 It needs:
 
 - the [GitHub CLI](https://cli.github.com) (`gh`), signed in with `gh auth login`;
-- for **Review** and **Resolve**, the [IDD skills](https://luongnv.com/idd) `issue-pr-review` and `issue-resolver`.
+- for **Review**, **Resolve** and **Auto-pilot**, the [IDD skills](https://luongnv.com/idd) `issue-pr-review`, `issue-resolver` and `auto-pilot`.
 
 ## Use
 
@@ -33,7 +33,7 @@ The panel opens when a session starts. If you closed it, `/git-panel` opens it a
 | `/git-panel <folder>` | Shows the repo in another folder |
 | `/git-panel .` | Goes back to the session's own folder |
 
-While the panel has the keyboard, `1` and `2` switch tabs and `r` refreshes. The lists hold up to 50 pull requests and 50 issues. They refresh every 2 minutes, after each turn, and when you press **Refresh**.
+While the panel has the keyboard, `1` and `2` switch tabs, `r` refreshes, and on the issues `p` turns Auto-pilot on or off and `s` starts it. The lists hold up to 50 pull requests and 50 issues. They refresh every 2 minutes, after each turn, and when you press **Refresh**.
 
 Each pull request says where it stands, in words and with a mark:
 
@@ -51,7 +51,21 @@ Each issue shows its labels, with a dot in the color they have on GitHub. `+2` m
 - **Close** asks first too, then closes the issue without resolving it.
 - **Review** and **Resolve** each start the IDD skill in a new session, and put no prompt in the current chat. These skills can commit, push and open pull requests, and a review can merge when the repo's `.idd.yml` says so.
 
-Titles and descriptions are never put in the prompt, since anyone can write those: Claude is told only the number and the repo's name.
+Titles and descriptions are never put in the prompt, since anyone can write those: Claude is told only the numbers and the repo's name.
+
+### Auto-pilot
+
+**Auto-pilot**, above the issues, hands several of them to one session:
+
+1. Press it. Each issue then has a **Check** button in place of **Close** and **Resolve**.
+2. Check the issues to work on. **Start** appears with the first one, and says how many are checked.
+3. Press **Start**. One new session runs the IDD `auto-pilot` skill on those issues and no others; the skill picks the order.
+
+The skill resolves and reviews them without asking. It also merges the pull requests it finds clean, unless the repo's `.idd.yml` says not to.
+
+Once the session starts, the mode ends and nothing stays checked. If it can't start, the panel says why and the checks stay. **Cancel** drops them, and so does showing another repo. An issue that leaves the list is no longer checked.
+
+Start it while the repo's folder is free (see below). The skill switches to the default branch as it goes, and git refuses that in a worktree while the folder itself is on that branch.
 
 ### Where the new session is
 

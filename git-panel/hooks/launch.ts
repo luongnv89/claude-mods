@@ -1,14 +1,16 @@
 // Pure half of starting a skill in a session of its own: what is asked, and how.
-import type { Repo } from '../types'
+import type { Autopilot, Listing, Repo } from '../types'
 
 export const WORK = {
   review: { skill: 'issue-pr-review', what: 'pull request', verb: 'Review' },
   resolve: { skill: 'issue-resolver', what: 'issue', verb: 'Resolve' },
+  autopilot: { skill: 'auto-pilot', what: 'issues', verb: 'Auto-pilot' },
 } as const
 
 export type Job = {
   kind: keyof typeof WORK
-  number: number
+  /** One, or for auto-pilot every issue it is to work on, in order. */
+  numbers: number[]
   /** The skill as this machine spells it, such as `idd:issue-resolver`. */
   command: string
   repo: Repo
@@ -18,11 +20,37 @@ export type Job = {
 /** The desktop app's own tool. A terminal session has no such tool. */
 export const START_TOOL = 'mcp__ccd_session__start_session'
 
-const nameOf = (job: Job) => `${job.kind}-${job.number}`
+/** The app takes no longer name; a number is never cut to fit. */
+const NAME_MAX = 24
+function nameOf({ kind, numbers }: Job): string {
+  const name = `${kind}-${numbers.join('-')}`
 
-/** Only the number and the repo: never a title or a body, which are anyone's text. */
-const promptOf = (job: Job) =>
-  `Use the ${job.command} skill on ${WORK[job.kind].what} #${job.number} of ${job.repo.name}.`
+  return name.length <= NAME_MAX ? name : `${kind}-${numbers[0]}-and-${numbers.length - 1}`
+}
+
+export const refsOf = (numbers: number[]) =>
+  numbers.length <= 4 ? numbers.map(number => `#${number}`).join(', ') : `${numbers.length} issues`
+
+/** Only the numbers and the repo: never a title or a body, which are anyone's text. */
+const promptOf = ({ kind, numbers, command, repo }: Job) =>
+  kind === 'autopilot'
+    ? `Use the ${command} skill with --issues ${numbers.join(',')} on ${repo.name}: those issues and no others.`
+    : `Use the ${command} skill on ${WORK[kind].what} #${numbers[0]} of ${repo.name}.`
+
+/** The checked issues that are still listed, in the list's order. */
+export const checkedIn = (list: Listing | null, autopilot: Autopilot | null): number[] =>
+  list?.repo && autopilot?.repo === list.repo.url
+    ? list.issues.map(issue => issue.number).filter(number => autopilot.checked.includes(number))
+    : []
+
+/** What a refresh leaves of the mode: an issue gone from the list is no longer checked. */
+export function afterRefresh(autopilot: Autopilot | null, list: Listing): Autopilot | null {
+  // A repo or a list that can't be read now says nothing of its issues.
+  if (!autopilot || !list.repo) return autopilot
+  if (autopilot.repo !== list.repo.url) return null
+
+  return list.issuesError === null ? { ...autopilot, checked: checkedIn(list, autopilot) } : autopilot
+}
 
 /**
  * `cwd` is named only for a folder that isn't the session's own. In its own, a
@@ -34,12 +62,12 @@ export const desktopRequest = (job: Job, isInPlace: boolean, cwd: string | undef
   tool: START_TOOL,
   initiation: 'user_asked',
   context: 'fresh',
-  title: `${WORK[job.kind].verb} #${job.number} of ${job.repo.name}`.slice(0, 59),
-  name: nameOf(job).slice(0, 24),
+  title: `${WORK[job.kind].verb} ${refsOf(job.numbers)} of ${job.repo.name}`.slice(0, 59),
+  name: nameOf(job).slice(0, NAME_MAX),
   prompt: promptOf(job),
   background:
-    `The person pressed ${WORK[job.kind].verb} on #${job.number} in the Git Panel of another session. ` +
-    `This session is for that one ${WORK[job.kind].what}: follow the skill's steps and the repo's own settings.`,
+    `The person pressed ${WORK[job.kind].verb} on ${refsOf(job.numbers)} in the Git Panel of another session. ` +
+    `This session is for ${job.kind === 'autopilot' ? 'those' : 'that one'} ${WORK[job.kind].what}: follow the skill's steps and the repo's own settings.`,
   ...(isInPlace && cwd === undefined ? {} : { use_worktree: !isInPlace }),
   ...(cwd === undefined ? {} : { cwd }),
 }) as const
