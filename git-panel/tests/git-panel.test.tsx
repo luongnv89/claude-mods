@@ -56,11 +56,17 @@ function world(on: On, w: World = {}) {
   const prompts: string[] = []
   const started: Record<string, unknown>[] = []
   const background: { argv: string[]; cwd?: string }[] = []
+  const toasts: (string | undefined)[] = []
   const clock = mock.clock(on, { now: Date.parse('2026-01-03T00:00:00Z') })
   mock.env(on, { HOME: '/home/me' })
   on('command.register', () => ({ value: { command: 'git-panel' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.panes', () => ({ value: [{ id: 'git-panel', title: 'Git Panel', isShown: true, isFocused: false, isPlaced: true }] }))
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: w.cwd ?? '/work/app' }))
   on('session.root', () => ({ value: w.root ?? w.cwd ?? '/work/app' }))
@@ -122,7 +128,7 @@ function world(on: On, w: World = {}) {
   })
   const acts = () => ran.filter(argv => ['merge', 'close'].includes(argv[2] ?? ''))
 
-  return { clock, prompts, started, background, ran, acts }
+  return { clock, prompts, started, background, toasts, ran, acts }
 }
 
 const START = { cwd: '/work/app', surface: 'desktop', isInteractive: true } as const
@@ -209,7 +215,7 @@ test('on the desktop, Review and Resolve each start a session of their own', asy
   const w = world(on, { desktop: DESKTOP, commands: ['idd:issue-resolver', 'issue-pr-review', 'idd:issue-pr-review'] })
   const ui = await open($, w)
   await ui.press({ key: 'review-12' })
-  expect(await ui.find({ type: 'Text', text: /Review of #12 started in a new session. Open it from the sidebar/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Review of #12 started in a new session. It's "Review #12 of acme\/app", under this chat/ })).toBeDefined()
   await ui.press({ key: 'tab-issues' })
   await ui.press({ key: 'resolve-7' })
 
@@ -694,6 +700,8 @@ test('issues checked in one repo are never sent to another, whenever the panel m
   expect(sent.length).toBeGreaterThan(0)
   expect(sent.length).toBeLessThan(100)
   expect(sent.filter(repo => repo !== 'acme/app')).toEqual([])
+  // A Start refused for the move says so over the chat as well.
+  expect(w.toasts).toContain('No session started for #7: acme/app is no longer listed')
   await ui.unmount()
 })
 
@@ -720,3 +728,21 @@ test("one repo's start does not end the mode of another", async ($, on) => {
   expect((await ui.find({ key: 'autopilot-start' }))?.props.label).toBe('Start 1')
   await ui.unmount()
 })
+
+for (const [how, more, surface, text] of [
+  ['the desktop', { desktop: DESKTOP }, 'desktop',
+    'Review of #12 started in a new session. It\'s "Review #12 of acme/app", under this chat in the sidebar.'],
+  ['a terminal', {}, 'terminal', 'Review of #12 started in a new session. Open it with: claude attach 773f0cdd'],
+  ['a refusal', { desktop: { deny: 'not now' } }, 'desktop', 'No session started for #12: not now'],
+] as const) {
+  test(`how a start went pops up over the chat too, on ${how}`, async ($, on) => {
+    const w = world(on, more)
+    const ui = await open($, w, surface)
+    expect(w.toasts).toEqual([])
+    await ui.press({ key: 'review-12' })
+
+    expect(w.toasts).toEqual([text])
+    expect((await ui.findAll({ type: 'Text', text: /session started for|started in a new session/ })).map(one => one.text)).toEqual([text])
+    await ui.unmount()
+  })
+}
