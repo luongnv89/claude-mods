@@ -39,7 +39,7 @@ type World = {
   gh?: (args: string[]) => { exitCode?: number; stdout?: string; stderr?: string } | undefined
   hasGhOnPath?: boolean
   /** What the desktop app's start tool answers; left out, there is no such tool. */
-  desktop?: Answer | ((name: unknown) => Answer | Promise<Answer>)
+  desktop?: Answer | ((name: unknown, call: Record<string, unknown>) => Answer | Promise<Answer>)
   /** What `claude --bg` answers. */
   claude?: { exitCode?: number; stdout?: string; stderr?: string }
   isDirty?: boolean
@@ -92,7 +92,7 @@ function world(on: On, w: World = {}) {
   on('tool.call', async (_, e) => {
     const call: Record<string, unknown> = { ...e }
     started.push(call)
-    const answer = (typeof w.desktop === 'function' ? await w.desktop(call.name) : w.desktop) ?? { deny: 'no such tool' }
+    const answer = (typeof w.desktop === 'function' ? await w.desktop(call.name, call) : w.desktop) ?? { deny: 'no such tool' }
 
     return ('deny' in answer ? answer : { result: {}, ...answer }) as never
   })
@@ -321,6 +321,74 @@ for (const [how, desktop, reason] of [
     await ui.unmount()
   })
 }
+
+// What the app says in a chat it doesn't count as driven from this computer, such as a Project's thread.
+const REFUSAL = 'Start sessions only on the user\'s own words to you here. Propose the session instead (initiation "own_initiative").'
+const cardsOnly = (refusal: Answer) => {
+  let made = 0
+
+  return (_: unknown, call: Record<string, unknown>): Answer =>
+    call.initiation === 'user_asked' ? refusal
+      : call.initiation === 'own_initiative' ? { text: `Proposed "x" (task_id: task_0000000${++made}).` } : { text: 'Withdrawn.' }
+}
+
+for (const [how, refusal] of [['an error', { text: REFUSAL, isError: true }], ['a denial', { deny: REFUSAL }]] as const) {
+  test(`where the app takes only a card, told by ${how}, the press puts one in the chat`, async ($, on) => {
+    const w = world(on, { desktop: cardsOnly(refusal) })
+    const ui = await open($, w)
+    await ui.press({ key: 'review-12' })
+    const says = 'Review of #12 is ready. Press Start on the card "Review #12 of acme/app" in this chat.'
+    expect(await ui.find({ type: 'Text', text: says })).toBeDefined()
+    expect(w.toasts).toContain(says)
+    expect(w.started.map(e => [e.initiation, e.prompt, worktreeAsked(e)])).toEqual([
+      ['user_asked', 'Use the issue-pr-review skill on pull request #12 of acme/app.', 'left to the app'],
+      ['own_initiative', 'Use the issue-pr-review skill on pull request #12 of acme/app.', true],
+    ])
+    expect(w.background).toEqual([])
+    expect(w.prompts).toEqual([])
+
+    // Again: the new card takes the old one's place. Nothing started, so the folder is still free.
+    await ui.press({ key: 'review-12' })
+    expect(w.started.slice(2).map(e => [e.tool, e.initiation ?? e.task_id, worktreeAsked(e)])).toEqual([
+      [START_TOOL, 'user_asked', 'left to the app'],
+      [START_TOOL, 'own_initiative', true],
+      ['mcp__ccd_session__dismiss_task', 'task_00000001', 'left to the app'],
+    ])
+    await ui.unmount()
+  })
+}
+
+test('a card the app refuses too is reported, and nothing else is tried', async ($, on) => {
+  const w = world(on, { desktop: (_, call) => (call.initiation === 'user_asked' ? { deny: REFUSAL } : { text: 'No cards here', isError: true }) })
+  const ui = await open($, w)
+  await ui.press({ key: 'review-12' })
+  expect(await ui.find({ type: 'Text', text: /No session started for #12: No cards here/ })).toBeDefined()
+  expect(w.started.length).toBe(2)
+  expect(w.background).toEqual([])
+  await ui.unmount()
+})
+
+test("no card is made for another folder's repo, which a card can't name", async ($, on) => {
+  const w = world(on, { cwd: '/work/other', root: '/work/app', desktop: cardsOnly({ deny: REFUSAL }) })
+  const ui = await open($, w)
+  await ui.press({ key: 'review-12' })
+  expect(await ui.find({ type: 'Text', text: /No session started for #12: the app doesn't let this chat start one in another folder/ })).toBeDefined()
+  expect(w.started.map(e => e.initiation)).toEqual(['user_asked'])
+  await ui.unmount()
+})
+
+test('auto-pilot on a card keeps its checks and the free folder', async ($, on) => {
+  const w = world(on, { desktop: cardsOnly({ deny: REFUSAL }), commands: ['auto-pilot'] })
+  const ui = await open($, w)
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'autopilot' })
+  await ui.press({ key: 'check-7' })
+  await ui.press({ key: 'autopilot-start' })
+  expect(await ui.find({ type: 'Text', text: /Auto-pilot of #7 is ready\. Press Start on the card/ })).toBeDefined()
+  expect(await ui.find({ key: 'autopilot-start' })).toBeDefined()
+  expect(w.started.map(e => [e.initiation, worktreeAsked(e)])).toEqual([['user_asked', 'left to the app'], ['own_initiative', 'left to the app']])
+  await ui.unmount()
+})
 
 test('when claude cannot start one, the panel says why', async ($, on) => {
   const w = world(on, { claude: { exitCode: 1, stderr: 'Workspace not trusted. Run `claude` once.' } })

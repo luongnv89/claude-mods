@@ -72,9 +72,10 @@ Start it while the repo's folder is free (see below). The skill switches to the 
 The app stays on the chat you're in. A message pops up over it, and a line in the panel says the same: which session started, or why none did.
 
 - **In the desktop app**, it's in the sidebar, under the chat whose panel you used. The panel uses the app's own tool for starting sessions, which isn't a documented interface, so an app update could change it. When that session finishes, the app may let the chat you pressed the button in know, and that can start a turn there.
+- **In a Project's thread**, the app can refuse to let a panel start a session by itself. When it asks for a card instead, the press puts one in the chat, and the session starts when you press **Start** on it. Pressing the panel's button again replaces the card. There is no card when the panel shows a repo other than the chat's own. The new session is a normal one on this computer, not another thread of the Project.
 - **In a terminal**, it's a background session (`claude --bg`). The panel shows the `claude attach` command that opens it; `claude agents` lists them all.
 
-It works in the repo's folder when that is free: no uncommitted or untracked files (IDD's own `.idd/` aside), no turn running or waiting for you in this chat, and no session the panel already started there. Otherwise it gets a git worktree of its own, since the skills switch branches. In the desktop app it also gets one when the chat you pressed the button in has, or is set to move to, a worktree of its own and the panel shows that chat's project.
+It works in the repo's folder when that is free (from a card, only Auto-pilot does; the others get a worktree): no uncommitted or untracked files (IDD's own `.idd/` aside), no turn running or waiting for you in this chat, and no session the panel already started there. Otherwise it gets a git worktree of its own, since the skills switch branches. In the desktop app it also gets one when the chat you pressed the button in has, or is set to move to, a worktree of its own and the panel shows that chat's project.
 
 When no session can be started, the panel says why and nothing runs. In a folder Claude Code doesn't trust yet, open `claude` there once first.
 
