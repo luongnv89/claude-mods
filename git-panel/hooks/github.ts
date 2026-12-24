@@ -1,5 +1,5 @@
 // Pure half of the mod: gh's arguments, and gh's JSON turned into rows.
-import type { Issue, MergeMethod, PullRequest, Repo, Tone } from '../types'
+import type { Issue, Label, MergeMethod, PullRequest, Repo, Tone } from '../types'
 
 export const LIMIT = 50
 
@@ -54,7 +54,7 @@ type RawPr = RawItem & {
   statusCheckRollup?: Check[] | null
   mergeable?: string
 }
-type RawIssue = RawItem & { labels?: { name?: string }[] | null }
+type RawIssue = RawItem & { labels?: { name?: string; color?: string }[] | null }
 
 // A title is anyone's text: control and invisible characters are dropped.
 const clean = (text: string | undefined) =>
@@ -73,10 +73,11 @@ function checksOf(rollup: Check[] | null | undefined): 'none' | 'fail' | 'pendin
 
 function stateOf(pr: RawPr): { state: string; tone: Tone } {
   const checks = checksOf(pr.statusCheckRollup)
-  if (pr.isDraft) return { state: 'Draft', tone: 'wait' }
   if (pr.mergeable === 'CONFLICTING') return { state: 'Conflicts', tone: 'bad' }
   if (checks === 'fail') return { state: 'Checks failed', tone: 'bad' }
   if (pr.reviewDecision === 'CHANGES_REQUESTED') return { state: 'Changes requested', tone: 'bad' }
+  // After what is wrong with it: being a draft doesn't hide a problem.
+  if (pr.isDraft) return { state: 'Draft', tone: 'held' }
   if (checks === 'pending') return { state: 'Checks running', tone: 'wait' }
   if (pr.reviewDecision === 'REVIEW_REQUIRED') return { state: 'Needs review', tone: 'wait' }
   if (pr.reviewDecision === 'APPROVED') return { state: 'Approved', tone: 'good' }
@@ -103,6 +104,11 @@ const itemOf = (raw: RawItem) => ({
   createdAt: raw.createdAt ?? '',
 })
 
+const labelOf = (raw: { name?: string; color?: string }): Label => ({
+  name: clean(raw.name),
+  color: /^[0-9a-f]{6}$/i.test(raw.color ?? '') ? `#${raw.color}` : null,
+})
+
 export const parsePrs = (json: string): PullRequest[] =>
   (JSON.parse(json) as RawPr[]).map(raw => ({
     ...itemOf(raw),
@@ -114,7 +120,7 @@ export const parsePrs = (json: string): PullRequest[] =>
 export const parseIssues = (json: string): Issue[] =>
   (JSON.parse(json) as RawIssue[]).map(raw => ({
     ...itemOf(raw),
-    labels: (raw.labels ?? []).map(label => clean(label.name)).filter(Boolean),
+    labels: (raw.labels ?? []).map(labelOf).filter(label => label.name),
   }))
 
 export function age(createdAt: string, now: number): string {
@@ -126,6 +132,43 @@ export function age(createdAt: string, now: number): string {
   if (seconds < 86400 * 365) return `${Math.floor(seconds / (86400 * 30))}mo`
 
   return `${Math.floor(seconds / (86400 * 365))}y`
+}
+
+const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\u{20000}-\u{3fffd}\p{Emoji_Presentation}]/u
+const cells = (text: string) => [...text].reduce((sum, char) => sum + (WIDE.test(char) ? 2 : 1), 0)
+
+const LABEL_CELLS = 18
+function shorten(name: string): string {
+  if (cells(name) <= LABEL_CELLS) return name
+  let short = ''
+  for (const char of name) {
+    if (cells(short + char) >= LABEL_CELLS) break
+    short += char
+  }
+
+  return `${short.trimEnd()}…`
+}
+
+/**
+ * The labels that fit on one line of `room` cells, and how many don't. Each is
+ * drawn as a dot, a space and its name, two spaces apart. The first always
+ * shows, however little room there is.
+ */
+export function fitLabels(labels: Label[], room: number): { shown: Label[]; hidden: number } {
+  const shown: Label[] = []
+  let used = 0
+  for (const [i, label] of labels.entries()) {
+    const name = shorten(label.name)
+    const width = (i ? 2 : 0) + 2 + cells(name)
+    const hidden = labels.length - i - 1
+    // Room for the count, should this be the last one shown.
+    const count = hidden ? 2 + `+${hidden}`.length : 0
+    if (i && used + width + count > room) break
+    shown.push({ ...label, name })
+    used += width
+  }
+
+  return { shown, hidden: labels.length - shown.length }
 }
 
 export const firstLine = (text: string) =>

@@ -1,4 +1,5 @@
-export type Tone = 'good' | 'wait' | 'bad' | 'none'
+/** `held` is a draft: nothing is wrong, and nothing is asked yet. */
+export type Tone = 'good' | 'wait' | 'bad' | 'held' | 'none'
 export type MergeMethod = 'squash' | 'merge' | 'rebase'
 
 export type Repo = {
@@ -20,12 +21,15 @@ export type PullRequest = {
   tone: Tone
 }
 
+/** `color` is GitHub's, as `#d73a4a`; null when it gave none. */
+export type Label = { name: string; color: string | null }
+
 export type Issue = {
   number: number
   title: string
   url: string
   author: string
-  labels: string[]
+  labels: Label[]
   createdAt: string
 }
 

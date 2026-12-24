@@ -9,7 +9,7 @@ acme/app                             [ Refresh ]
 
 #42 Keep the sidebar open after a reload
 ann · fix/sidebar-reload · 2d
-Checks passed               [ Review ] [ Merge ]
+✓ Checks passed             [ Review ] [ Merge ]
 ```
 
 ## Install
@@ -34,6 +34,18 @@ The panel opens when a session starts. If you closed it, `/git-panel` opens it a
 | `/git-panel .` | Goes back to the session's own folder |
 
 While the panel has the keyboard, `1` and `2` switch tabs and `r` refreshes. The lists hold up to 50 pull requests and 50 issues. They refresh every 2 minutes, after each turn, and when you press **Refresh**.
+
+Each pull request says where it stands, in words and with a mark:
+
+| Mark | Means |
+| --- | --- |
+| `✓` | Ready: approved, or its checks passed |
+| `◷` | Waiting: for its checks or a review |
+| `✗` | Blocked: conflicts, failed checks or changes requested |
+| `◌` | A draft with none of those problems |
+| `○` | Not known: it has no checks |
+
+Each issue shows its labels, with a dot in the color they have on GitHub. `+2` means that two more didn't fit.
 
 - **Merge** asks first and merges on the second press. It uses squash if the repo allows it, else a merge commit, else rebase. GitHub refuses the merge if the branch changed since the list was read. The panel never deletes the branch; the repo's own GitHub setting still applies.
 - **Close** asks first too, then closes the issue without resolving it.

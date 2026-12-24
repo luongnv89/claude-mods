@@ -2,6 +2,8 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
+import { fitLabels } from '../hooks/github'
+
 const PANE = {
   plugin: 'git-panel',
   component: 'Pane',
@@ -24,7 +26,7 @@ const pr = (number: number, more = {}) => ({
 })
 const issue = (number: number) => ({
   number, title: 'Run `rm -rf` $(now)', url: `https://github.com/acme/app/issues/${number}`,
-  author: { login: 'bob' }, labels: [{ name: 'bug' }], createdAt: '2026-01-01T00:00:00Z',
+  author: { login: 'bob' }, labels: [{ name: 'bug', color: 'd73a4a' }], createdAt: '2026-01-01T00:00:00Z',
 })
 
 type Answer = { text: string; isError?: true } | { deny: string }
@@ -433,4 +435,76 @@ test('git that cannot run is not taken for a folder without a repo', async ($, o
   expect(await ui.find({ type: 'Text', text: /Couldn't run git in \/broken/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Not a git repository/ })).toBeUndefined()
   await ui.unmount()
+})
+
+const BAD_CHECK = [{ status: 'COMPLETED', conclusion: 'FAILURE' }]
+const STATES = [
+  ['✓ Approved', {}],
+  ['✓ Checks passed', { reviewDecision: '' }],
+  ['◷ Checks running', { statusCheckRollup: [{ status: 'IN_PROGRESS' }] }],
+  ['◷ Needs review', { reviewDecision: 'REVIEW_REQUIRED' }],
+  ['✗ Conflicts', { mergeable: 'CONFLICTING' }],
+  ['✗ Checks failed', { statusCheckRollup: BAD_CHECK }],
+  ['✗ Changes requested', { reviewDecision: 'CHANGES_REQUESTED' }],
+  ['◌ Draft', { isDraft: true }],
+  ['✗ Conflicts', { isDraft: true, mergeable: 'CONFLICTING' }],
+  ['✗ Checks failed', { isDraft: true, statusCheckRollup: BAD_CHECK }],
+  ['✗ Changes requested', { isDraft: true, reviewDecision: 'CHANGES_REQUESTED' }],
+  ['○ No checks', { reviewDecision: '', statusCheckRollup: [] }],
+] as const
+
+test('each state has its mark, and a draft does not hide a problem', async ($, on) => {
+  const w = world(on, {
+    gh: args => args[0] === 'pr' && args[1] === 'list'
+      ? { stdout: JSON.stringify(STATES.map(([, more], i) => pr(i + 1, more))) } : undefined,
+  })
+  await $.session.start(START)
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const states = (await ui.findAll({ type: 'Text', text: /^[✓◷✗◌○] / })).map(one => one.text)
+
+  expect(states).toEqual(STATES.map(([state]) => state))
+  await ui.unmount()
+})
+
+const label = (name: string, color?: string) => ({ name, color })
+
+test('labels show in their own colors, and the ones that do not fit are counted', async ($, on) => {
+  const w = world(on, {
+    gh: args => args[0] === 'issue' && args[1] === 'list'
+      ? { stdout: JSON.stringify([
+        { ...issue(1), labels: [label('bug', 'd73a4a'), label('odd', 'red; x'), label('bare')] },
+        { ...issue(2), labels: ['enhancement', 'documentation', 'good first issue', 'help wanted'].map(one => label(one, 'a2eeef')) },
+        { ...issue(3), labels: [] },
+      ]) } : undefined,
+  })
+  await $.session.start(START)
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'tab-issues' })
+
+  const dots = await ui.findAll({ type: 'Text', text: /^●$/ })
+  expect(dots.map(dot => dot.props.color)).toEqual(['#d73a4a', 'inactive', 'inactive', '#a2eeef', '#a2eeef'])
+  expect(await ui.find({ type: 'Text', text: /^● bug  ● odd  ● bare$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^● enhancement  ● documentation$/ })).toBeDefined()
+  expect((await ui.findAll({ type: 'Text', text: /^\+\d+$/ })).map(one => one.text)).toEqual(['+2'])
+  await ui.unmount()
+})
+
+const names = (labels: string[], room: number) => {
+  const { shown, hidden } = fitLabels(labels.map(name => ({ name, color: null })), room)
+
+  return [...shown.map(one => one.name), hidden]
+}
+
+test('a line of labels keeps room for the count', () => {
+  // `● aaaa  ● bbbb` is 14 cells; the count after one label takes 4 more.
+  expect(names(['aaaa', 'bbbb'], 14)).toEqual(['aaaa', 'bbbb', 0])
+  expect(names(['aaaa', 'bbbb'], 13)).toEqual(['aaaa', 1])
+  expect(names(['aaaa', 'bbbb', 'cccc'], 17)).toEqual(['aaaa', 2])
+  expect(names(['aaaa', 'bbbb', 'cccc'], 18)).toEqual(['aaaa', 'bbbb', 1])
+  expect(names(['aaaa', 'bbbb'], 1)).toEqual(['aaaa', 1])
+  expect(names(['a label of nineteen', 'b'], 80)).toEqual(['a label of ninete…', 'b', 0])
+  expect(names(['漢字漢字', 'b'], 14)).toEqual(['漢字漢字', 1])
+  expect(names(['𠀀𠀀𠀀𠀀', 'b'], 14)).toEqual(['𠀀𠀀𠀀𠀀', 1])
 })

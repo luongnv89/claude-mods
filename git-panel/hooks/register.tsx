@@ -4,7 +4,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Ask, Issue, Listing, Notice, PullRequest, Repo, View } from '../types'
 import {
   ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS,
-  age, closeArgs, firstLine, mergeArgs, parseIssues, parsePrs, parseRepo, prStateArgs,
+  age, closeArgs, firstLine, fitLabels, mergeArgs, parseIssues, parsePrs, parseRepo, prStateArgs,
 } from './github'
 import { START_TOOL, WORK, backgroundArgs, backgroundId, desktopId, desktopRequest } from './launch'
 import type { Job } from './launch'
@@ -15,13 +15,15 @@ const REFRESH_MS = 120_000
 // A second press sooner than this is a double click, not an answer.
 const DOUBLE_CLICK_MS = 400
 const IDD_URL = 'https://luongnv.com/idd'
-const COLOR = { good: 'success', wait: 'warning', bad: 'error', none: 'inactive' } as const
+const COLOR = { good: 'success', wait: 'warning', bad: 'error', held: 'inactive', none: 'inactive' } as const
+// One shape for each state, so that it reads without color too.
+const MARK = { good: '✓', wait: '◷', bad: '✗', held: '◌', none: '○' } as const
 
 const EMPTY_VIEW: View = {
   tab: 'prs', folder: null, isLoading: false, ask: null, busy: null,
   starting: [], results: {}, occupied: [], notice: null,
 }
-const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-1' })
+const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-2' })
 const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-3' })
 
 type $ = EngineInterface
@@ -408,7 +410,7 @@ export const register: Register = on => {
             {pr.author} · {pr.branch} · {age(pr.createdAt, list?.fetchedAt ?? 0)}
           </Text>
           <Box justifyContent="space-between" alignItems="center" gap="sm" flexWrap="wrap">
-            <Text color={COLOR[pr.tone]}>{pr.state}</Text>
+            <Text color={COLOR[pr.tone]}>{MARK[pr.tone]} {pr.state}</Text>
             <Box gap="sm">
               {!isAsking && work('review', pr.number, !isReady)}
               {guarded('merge', pr.number, pr.head, isReady)}
@@ -425,6 +427,26 @@ export const register: Register = on => {
       )
     }
 
+    // A dot in the label's own color; the name keeps the text's, to stay readable.
+    const labelLine = (labels: Issue['labels']) => {
+      const { shown, hidden } = fitLabels(labels, e.props.bodyColumns)
+
+      return (
+        <Box gap="sm">
+          <Box flexShrink={1}>
+            <Text wrap="truncate-end" maxLines={1}>
+              {shown.map((label, i) => (
+                <Text>
+                  {i ? '  ' : ''}<Text color={label.color ?? COLOR.none}>●</Text> {label.name}
+                </Text>
+              ))}
+            </Text>
+          </Box>
+          {hidden > 0 && <Box flexShrink={0}><Text dimColor>+{hidden}</Text></Box>}
+        </Box>
+      )
+    }
+
     const issueRow = (issue: Issue) => {
       const isAsking = isSame(now.ask, 'close', issue.number)
 
@@ -432,8 +454,9 @@ export const register: Register = on => {
         <Box flexDirection="column">
           {heading(issue)}
           <Text dimColor wrap="truncate-end">
-            {[issue.author, age(issue.createdAt, list?.fetchedAt ?? 0), ...issue.labels].join(' · ')}
+            {issue.author} · {age(issue.createdAt, list?.fetchedAt ?? 0)}
           </Text>
+          {issue.labels.length > 0 && labelLine(issue.labels)}
           <Box justifyContent="flex-end" gap="sm">
             {guarded('close', issue.number, '', false)}
             {!isAsking && work('resolve', issue.number, true)}
