@@ -7,8 +7,9 @@ import {
   age, closeArgs, firstLine, fitLabels, mergeArgs, parseIssues, parsePrs, parseRepo, prStateArgs,
 } from './github'
 import {
-  START_TOOL, WORK,
-  afterRefresh, backgroundArgs, backgroundId, checkedIn, desktopId, desktopRequest, refsOf,
+  DISMISS_TOOL, START_TOOL, WORK,
+  afterRefresh, backgroundArgs, backgroundId, checkedIn, desktopId, desktopRequest, isCardAsked, proposalId,
+  proposalRequest, refsOf,
 } from './launch'
 import type { Job } from './launch'
 
@@ -226,18 +227,40 @@ async function claimFolder($: $, root: string, isChatHere: boolean): Promise<boo
   return isFree
 }
 
+// The card each item has waiting, so that a second press replaces it and doesn't add one.
+const cards = new Map<string, string>()
+
+/** Puts the job on a card in the chat. Nothing runs until the person presses it there. */
+async function propose($: $, key: string, job: Job, isInPlace: boolean) {
+  const ran = await $.tool.call(proposalRequest(job, isInPlace))
+  if (ran.deny !== undefined) throw new Error(ran.deny)
+  const id = ran.isError ? undefined : proposalId(ran.text ?? '')
+  if (!id) throw new Error(firstLine(ran.text ?? '') || 'the app gave no reason')
+  const old = cards.get(key)
+  cards.set(key, id)
+  if (old) await $.tool.call({ tool: DISMISS_TOOL, task_id: old, reason: 'Replaced by a newer card' }).catch(() => undefined)
+}
+
 /**
- * Starts the session and answers how to get to it; throws the reason when none
- * started. `isOwn`: the app starts there when no folder is named.
+ * Starts the session and answers how to get to it, or that it waits on a card;
+ * throws the reason when neither. `isOwn`: the app starts there when no folder is named.
  */
-async function launch($: $, job: Job, isInPlace: boolean, isOwn: boolean): Promise<string> {
+async function launch($: $, key: string, job: Job, isInPlace: boolean, isOwn: boolean): Promise<{ isStarted: boolean; how: string }> {
   if ((await $.tool.list()).some(tool => tool.name === START_TOOL)) {
     const request = desktopRequest(job, isInPlace, isOwn ? undefined : job.root)
     const ran = await $.tool.call(request)
-    if (ran.deny !== undefined) throw new Error(ran.deny)
-    if (ran.isError || !desktopId(ran.text ?? '')) throw new Error(firstLine(ran.text ?? '') || 'the app gave no reason')
+    const said = ran.deny ?? ran.text ?? ''
+    if (ran.deny === undefined && !ran.isError && desktopId(said)) {
+      return { isStarted: true, how: `It's "${request.title}", under this chat in the sidebar.` }
+    }
+    if (!isCardAsked(said)) throw new Error(firstLine(said) || 'the app gave no reason')
+    // A card is always for the chat's own project.
+    if (!isOwn) {
+      throw new Error("the app doesn't let this chat start one in another folder. Press it in a chat opened in that folder")
+    }
+    await propose($, key, job, isInPlace)
 
-    return `It's "${request.title}", under this chat in the sidebar.`
+    return { isStarted: false, how: `Press Start on the card "${request.title}" in this chat.` }
   }
   const ran = await $.process.run(backgroundArgs(job, isInPlace, await $.clock.now()), { cwd: job.root, timeoutMs: 60_000 })
   const id = backgroundId(ran.stdout)
@@ -245,7 +268,7 @@ async function launch($: $, job: Job, isInPlace: boolean, isOwn: boolean): Promi
     throw new Error(firstLine(ran.stderr) || firstLine(ran.stdout) || `claude exited with ${ran.exitCode}`)
   }
 
-  return `Open it with: claude attach ${id}`
+  return { isStarted: true, how: `Open it with: claude attach ${id}` }
 }
 
 /** One item of one repo: another repo, shown later, can have the same number. Auto-pilot is one for all. */
@@ -292,9 +315,12 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo) {
     ])
     const isOwn = root === project
     if (await claimFolder($, root, isOwn || root === shell)) claimed = root
-    const how = await launch($, { kind, numbers, command: command.name, repo, root }, claimed !== null, isOwn)
-    claimed = null
-    result = { tone: 'good', text: `${verb} of ${refs} started in a new session. ${how}` }
+    const job = { kind, numbers, command: command.name, repo, root }
+    const { isStarted, how } = await launch($, key, job, claimed !== null, isOwn)
+    if (isStarted) claimed = null
+    result = isStarted
+      ? { tone: 'good', text: `${verb} of ${refs} started in a new session. ${how}` }
+      : { tone: 'wait', text: `${verb} of ${refs} is ready. ${how}` }
   } catch (error) {
     result = { tone: 'bad', text: `No session started for ${refs}: ${reasonOf(error)}` }
   }
@@ -304,7 +330,7 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo) {
     ...now,
     starting: now.starting.filter(one => one !== key),
     results: { ...now.results, [key]: result },
-    // Its work is handed over, so the mode ends. After a failure the checks stay, to try again.
+    // Its work is handed over, so the mode ends. Until a session starts the checks stay, to try again.
     autopilot: kind === 'autopilot' && result.tone === 'good' && now.autopilot?.repo === repo.url ? null : now.autopilot,
     // Claimed for a session that never came to be.
     occupied: now.occupied.filter(one => one !== claimed),
