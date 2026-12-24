@@ -1234,13 +1234,13 @@ for (const [text, found] of [
   ['#1', []], ['.*', []],
 ] as const) {
   test(`the words "${text}" find ${found.length ? found.join(', ') : 'nothing'}`, () => {
-    const rows = TITLES.map((title, i) => ({ ...issue(i + 1), title, description: 'color', author: 'bob', labels: [] }))
+    const rows = TITLES.map((title, i) => ({ ...issue(i + 1), title, description: 'color', author: 'bob', labels: [], assignees: [] }))
     expect(visibleRows(rows, text).map(row => row.number)).toEqual([...found])
   })
 }
 
 test('an accented letter is found in either of its two forms', () => {
-  const row = { ...issue(1), title: 'Sửa lỗi'.normalize('NFD'), description: '', author: 'bob', labels: [] }
+  const row = { ...issue(1), title: 'Sửa lỗi'.normalize('NFD'), description: '', author: 'bob', labels: [], assignees: [] }
   expect(visibleRows([row], 'LỖI'.normalize('NFC'))).toHaveLength(1)
 })
 
@@ -1348,5 +1348,124 @@ test('a full list says that no more than it holds is searched', async ($, on) =>
   expect(await ui.find({ type: 'Text', text: 'The 50 most recent pull requests; the rest are on GitHub.' })).toBeDefined()
   await typeIn(ui, 'prs', 'nowhere')
   expect(await ui.find({ type: 'Text', text: 'Only the 50 most recent pull requests are searched; the rest are on GitHub.' })).toBeDefined()
+  await ui.unmount()
+})
+
+const labels = (...names: string[]) => names.map(name => ({ name, color: 'd73a4a' }))
+const day = (date: number) => `2026-01-0${date}T00:00:00Z`
+// In the order GitHub answers: the newest first. 4 and 3 were opened at once.
+const MIXED = [
+  { number: 5, title: 'item 10', createdAt: day(3), labels: labels('ui', 'Bug') },
+  { number: 4, title: 'Item 9', createdAt: day(2), labels: [] },
+  { number: 3, title: 'zebra', createdAt: day(2), labels: labels('docs') },
+  { number: 2, title: 'Éclair', createdAt: day(1), labels: labels('bug') },
+  { number: 1, title: 'zebra', createdAt: '', labels: [] },
+]
+const FAILED = { statusCheckRollup: [{ status: 'COMPLETED', conclusion: 'FAILURE' }] }
+/** What each has in place of an approval, by number. */
+const STANDS: Record<number, object> = {
+  5: { isDraft: true }, 4: FAILED, 3: { reviewDecision: 'REVIEW_REQUIRED' }, 2: FAILED, 1: {},
+}
+const ASSIGNED: Record<number, string[]> = { 5: ['ann', 'bob'], 3: ['cat'] }
+const mixed = (args: string[]) => args[1] !== 'list' ? undefined : {
+  stdout: JSON.stringify(MIXED.map(row => args[0] === 'pr'
+    ? pr(row.number, { ...row, ...STANDS[row.number] })
+    : { ...issue(row.number), ...row, assignees: (ASSIGNED[row.number] ?? []).map(login => ({ login })) })),
+}
+
+for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+  test(`each list is sorted in every order, and goes back to the usual one, on ${surface}`, async ($, on) => {
+    const w = world(on, { gh: mixed })
+    await $.session.start({ ...START, surface })
+    await w.clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface })
+    for (const [tab, byStatus] of [['prs', [1, 3, 4, 2, 5]], ['issues', [4, 2, 1, 5, 3]]] as const) {
+      await ui.press({ key: `tab-${tab}` })
+      const key = `order-${tab}`
+      expect((await ui.find({ key }))?.props.value).toBe('newest')
+      for (const [value, numbers] of [
+        ['oldest', [2, 4, 3, 5, 1]],
+        ['az', [2, 4, 5, 3, 1]],
+        ['za', [3, 1, 5, 4, 2]],
+        ['label', [2, 5, 3, 4, 1]],
+        ['status', byStatus],
+        ['newest', [5, 4, 3, 2, 1]],
+      ] as const) {
+        await ui.select({ key, value })
+        expect([value, await rowsOf(ui)]).toEqual([value, [...numbers]])
+        expect((await ui.find({ key }))?.props.value).toBe(value)
+      }
+    }
+    await ui.unmount()
+  })
+}
+
+test('a row shows what its list is sorted by', async ($, on) => {
+  const ui = await open($, world(on, { gh: mixed }))
+  const says = async (text: string | RegExp) => (await ui.findAll({ type: 'Text', text })).length > 0
+  expect(await says(/●.* docs/)).toBe(false)
+  await ui.select({ key: 'order-prs', value: 'label' })
+  // The label that places the row comes first.
+  expect(await says(/^● Bug {2}● ui$/)).toBe(true)
+  await ui.select({ key: 'order-prs', value: 'oldest' })
+  expect(await says(/ann · b2 · opened 2d ago/)).toBe(true)
+
+  await ui.press({ key: 'tab-issues' })
+  expect(await says(/assigned/)).toBe(false)
+  expect(await says(/^● ui {2}● Bug$/)).toBe(true)
+  await ui.select({ key: 'order-issues', value: 'status' })
+  expect(await says(/^bob · assigned to ann, bob · 3h$/)).toBe(true)
+  expect(await says(/^bob · unassigned · 3h$/)).toBe(true)
+  await ui.unmount()
+})
+
+test('each list keeps its own order, with a search and through a refresh and another repo', async ($, on) => {
+  let name = 'app'
+  const ui = await open($, world(on, { gh: args => twoRepos(() => name)(args) ?? mixed(args) }))
+  await ui.select({ key: 'order-prs', value: 'za' })
+  await ui.press({ key: 'tab-issues' })
+  expect(await rowsOf(ui)).toEqual([5, 4, 3, 2, 1])
+  await ui.select({ key: 'order-issues', value: 'oldest' })
+  await typeIn(ui, 'issues', 'item')
+  expect(await rowsOf(ui)).toEqual([4, 5])
+  await ui.press({ key: 'refresh' })
+  expect(await rowsOf(ui)).toEqual([4, 5])
+
+  name = 'other'
+  await ui.press({ key: 'refresh' })
+  expect(await rowsOf(ui)).toEqual([2, 4, 3, 5, 1])
+  await ui.press({ key: 'tab-prs' })
+  expect(await rowsOf(ui)).toEqual([3, 1, 5, 4, 2])
+  await ui.unmount()
+})
+
+test('a new order takes back the question of a row, and the same one keeps it', async ($, on) => {
+  const w = world(on, { gh: mixed })
+  const ui = await open($, w)
+  await ui.press({ key: 'merge-1' })
+  await ui.select({ key: 'order-prs', value: 'newest' })
+  expect(await ui.find({ key: 'confirm-merge-1' })).toBeDefined()
+  await ui.select({ key: 'order-prs', value: 'oldest' })
+  expect(await ui.find({ key: 'confirm-merge-1' })).toBeUndefined()
+  expect(await ui.find({ key: 'merge-1' })).toBeDefined()
+
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'close-3' })
+  await ui.select({ key: 'order-issues', value: 'az' })
+  expect(await ui.find({ key: 'confirm-close-3' })).toBeUndefined()
+  expect(w.acts()).toEqual([])
+  await ui.unmount()
+})
+
+test('a full list says that no more than it holds is sorted, and an empty one has no order to choose', async ($, on) => {
+  let titles = Array(50).fill('Same')
+  const ui = await open($, world(on, { gh: titled(() => titles) }))
+  await ui.select({ key: 'order-prs', value: 'oldest' })
+  expect(await ui.find({ type: 'Text', text: 'Only the 50 most recent pull requests are sorted; the rest are on GitHub.' })).toBeDefined()
+  await typeIn(ui, 'prs', 'same')
+  expect(await ui.find({ type: 'Text', text: 'Only the 50 most recent pull requests are searched and sorted; the rest are on GitHub.' })).toBeDefined()
+  titles = []
+  await ui.press({ key: 'refresh' })
+  expect(await ui.find({ key: 'order-prs' })).toBeUndefined()
   await ui.unmount()
 })

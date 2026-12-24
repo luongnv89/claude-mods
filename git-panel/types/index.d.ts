@@ -16,8 +16,10 @@ export type PullRequest = {
   description: string
   url: string
   author: string
+  labels: Label[]
   branch: string
   head: string
+  createdAt: string
   updatedAt: string
   state: string
   tone: Tone
@@ -34,6 +36,9 @@ export type Issue = {
   url: string
   author: string
   labels: Label[]
+  /** The logins of those it's assigned to. */
+  assignees: string[]
+  createdAt: string
   updatedAt: string
 }
 
@@ -63,6 +68,9 @@ export type Autopilot = { repo: string; checked: number[] }
 /** What is typed in each list's search field, as typed, for the repo at this URL. */
 export type Search = { repo: string; prs: string; issues: string }
 
+/** What a list is sorted by; `newest` is the usual order, GitHub's own. */
+export type Order = 'newest' | 'oldest' | 'az' | 'za' | 'label' | 'status'
+
 export type View = {
   tab: 'prs' | 'issues'
   /** A folder named with /git-panel <folder>; null follows the session. */
@@ -81,6 +89,8 @@ export type View = {
   autopilot: Autopilot | null
   /** Null until something is typed, and again once another repo is shown. */
   search: Search | null
+  /** Each list's own, whichever repo is shown. */
+  order: { prs: Order; issues: Order }
   /** Whether the folder's repo is on github.com, the only host GitHub's status is for. */
   isOnGitHub: boolean
   /** GitHub's status and when it was asked for; null before the first answer. */

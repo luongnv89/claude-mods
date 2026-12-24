@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Ask, Issue, Listing, Notice, PullRequest, Repo, Row, Service, View } from '../types'
+import type { Ask, Issue, Listing, Notice, Order, PullRequest, Repo, Row, Service, View } from '../types'
 import {
   ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS,
   age, closeArgs, firstLine, fitLabels, hasGitHubRemote, isGitHubUrl, mergeArgs, parseIssues, parsePrs, parseRepo,
@@ -13,7 +13,7 @@ import {
   proposalRequest, refsOf,
 } from './launch'
 import type { Job } from './launch'
-import { searchAfter, searchOf, visibleRows } from './rows'
+import { isOrder, searchAfter, searchOf, sortLabels, visibleRows } from './rows'
 
 const PANE = 'git-panel'
 const TITLE = 'Git Panel'
@@ -40,13 +40,22 @@ const SERVICES: Record<Service, { mark: string; word: string; color: string }> =
   unknown: { mark: '?', word: 'status unknown', color: 'inactive' },
 }
 
+const ORDERS: { value: Order; label: string }[] = [
+  { value: 'newest', label: 'Newest (usual)' },
+  { value: 'oldest', label: 'Oldest' },
+  { value: 'az', label: 'Title A to Z' },
+  { value: 'za', label: 'Title Z to A' },
+  { value: 'label', label: 'Label' },
+  { value: 'status', label: 'Status' },
+]
+
 const EMPTY_VIEW: View = {
   tab: 'prs', folder: null, isLoading: false, ask: null, busy: null,
   starting: [], results: {}, occupied: [], notice: null, autopilot: null, search: null,
-  isOnGitHub: false, service: null,
+  order: { prs: 'newest', issues: 'newest' }, isOnGitHub: false, service: null,
 }
-const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-3' })
-const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-6' })
+const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-4' })
+const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-7' })
 
 type $ = EngineInterface
 type Ran = { ok: boolean; stdout: string; reason: string }
@@ -200,6 +209,12 @@ const searchFor = ($: $, repo: Repo, tab: View['tab'], text: string) =>
     // The row that asks may be about to leave the list, and its question with it.
     return search[tab] === text ? now : { ...now, ask: null, search: { ...search, [tab]: text } }
   })
+
+const sortBy = ($: $, tab: View['tab'], order: Order) =>
+  update($, view, now => (
+    // The button under the pointer may be another row's once they move.
+    now.order[tab] === order ? now : { ...now, ask: null, order: { ...now.order, [tab]: order } }
+  ))
 
 const isOpen = async ($: $) => (await $.ui.panes()).some(pane => pane.id === PANE)
 const openPane = ($: $) => $.ui.open({ id: PANE, title: TITLE, columns: 48 })
@@ -476,13 +491,13 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Input, Link, Text } = $.ui.resolve(e)
+    const { Box, Button, Input, Link, Select, Text } = $.ui.resolve(e)
     const list = await read($, listing)
     const now = await read($, view)
     const search = searchOf(now.search, list?.repo ?? null)
     const visible = {
-      prs: visibleRows(list?.prs ?? [], search?.prs ?? ''),
-      issues: visibleRows(list?.issues ?? [], search?.issues ?? ''),
+      prs: visibleRows(list?.prs ?? [], search?.prs ?? '', now.order.prs),
+      issues: visibleRows(list?.issues ?? [], search?.issues ?? '', now.order.issues),
     }
 
     if (e.props.placement === 'widget') {
@@ -567,6 +582,10 @@ export const register: Register = on => {
       </Box>
     )
 
+    /** Since its last update, or since it was opened in the order that goes by that. */
+    const ageOf = (item: Row, order: Order) =>
+      order === 'oldest' ? `opened ${age(item.createdAt, list?.fetchedAt ?? 0)} ago` : age(item.updatedAt, list?.fetchedAt ?? 0)
+
     const prRow = (pr: PullRequest) => {
       const isAsking = isSame(now.ask, 'merge', pr.number)
       const isReady = pr.tone === 'good'
@@ -575,8 +594,9 @@ export const register: Register = on => {
         <Box flexDirection="column">
           {heading(pr)}
           <Text dimColor wrap="truncate-end">
-            {pr.author} · {pr.branch} · {age(pr.updatedAt, list?.fetchedAt ?? 0)}
+            {pr.author} · {pr.branch} · {ageOf(pr, now.order.prs)}
           </Text>
+          {now.order.prs === 'label' && pr.labels.length > 0 && labelLine(sortLabels(pr.labels))}
           <Box justifyContent="space-between" alignItems="center" gap="sm" flexWrap="wrap">
             <Text color={COLOR[pr.tone]}>{MARK[pr.tone]} {pr.state}</Text>
             <Box gap="sm">
@@ -684,9 +704,11 @@ export const register: Register = on => {
         <Box flexDirection="column">
           {heading(issue)}
           <Text dimColor wrap="truncate-end">
-            {issue.author} · {age(issue.updatedAt, list?.fetchedAt ?? 0)}
+            {issue.author} ·{' '}
+            {now.order.issues === 'status' && `${issue.assignees.length ? `assigned to ${issue.assignees.join(', ')}` : 'unassigned'} · `}
+            {ageOf(issue, now.order.issues)}
           </Text>
-          {issue.labels.length > 0 && labelLine(issue.labels)}
+          {issue.labels.length > 0 && labelLine(now.order.issues === 'label' ? sortLabels(issue.labels) : issue.labels)}
           {piloted ? (
             <Box justifyContent="flex-end">{checkbox(piloted, issue.number)}</Box>
           ) : (
@@ -740,10 +762,21 @@ export const register: Register = on => {
       )
     }
 
+    const orderBar = (tab: View['tab']) => (list?.[tab].length ?? 0) > 0 && (
+      <Select
+        key={`order-${tab}`}
+        label="Sort"
+        options={ORDERS}
+        value={now.order[tab]}
+        onSelect={value => (isOrder(value) ? sortBy($, tab, value) : undefined)}
+      />
+    )
+
     const service = now.service && SERVICES[now.service.state]
     const rows = now.tab === 'prs' ? (list?.prs ?? []) : (list?.issues ?? [])
     const rowsError = now.tab === 'prs' ? list?.prsError : list?.issuesError
     const noun = now.tab === 'prs' ? 'pull requests' : 'issues'
+    const done = [search?.[now.tab] && 'searched', now.order[now.tab] !== 'newest' && 'sorted'].filter(Boolean).join(' and ')
 
     return (
       <Box flexDirection="column" gap="md">
@@ -787,12 +820,13 @@ export const register: Register = on => {
         {list?.repo && !rowsError && rows.length === 0 && <Text dimColor>No open {noun}.</Text>}
 
         {list?.repo && searchBar(list.repo, now.tab, noun)}
+        {list?.repo && orderBar(now.tab)}
         {list?.repo && now.tab === 'prs' && visible.prs.map(prRow)}
         {list?.repo && now.tab === 'issues' && autopilotBar(list)}
         {list?.repo && now.tab === 'issues' && visible.issues.map(issueRow)}
         {rows.length === LIMIT && (
           <Text dimColor>
-            {search?.[now.tab] ? `Only the ${LIMIT} most recent ${noun} are searched` : `The ${LIMIT} most recent ${noun}`};
+            {done ? `Only the ${LIMIT} most recent ${noun} are ${done}` : `The ${LIMIT} most recent ${noun}`};
             the rest are on GitHub.
           </Text>
         )}

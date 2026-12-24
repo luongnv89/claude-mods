@@ -12,12 +12,12 @@ export const REPO_ARGS = [
 ]
 export const PR_ARGS = [
   'pr', 'list', '--limit', String(LIMIT), '--json',
-  'number,title,body,url,author,isDraft,headRefName,headRefOid,updatedAt,reviewDecision,statusCheckRollup,mergeable',
+  'number,title,body,url,author,labels,isDraft,headRefName,headRefOid,createdAt,updatedAt,reviewDecision,statusCheckRollup,mergeable',
   '--jq', CUT_BODIES,
 ]
 export const ISSUE_ARGS = [
   'issue', 'list', '--limit', String(LIMIT), '--json',
-  'number,title,body,url,author,labels,updatedAt',
+  'number,title,body,url,author,labels,assignees,createdAt,updatedAt',
   '--jq', CUT_BODIES,
 ]
 
@@ -50,6 +50,8 @@ type RawItem = {
   body?: string | null
   url: string
   author?: { login?: string } | null
+  labels?: { name?: string; color?: string }[] | null
+  createdAt?: string
   updatedAt?: string
 }
 type RawPr = RawItem & {
@@ -60,7 +62,7 @@ type RawPr = RawItem & {
   statusCheckRollup?: Check[] | null
   mergeable?: string
 }
-type RawIssue = RawItem & { labels?: { name?: string; color?: string }[] | null }
+type RawIssue = RawItem & { assignees?: { login?: string }[] | null }
 
 // A title is anyone's text: control and invisible characters are dropped.
 const clean = (text: string | undefined) =>
@@ -132,7 +134,15 @@ function checksOf(rollup: Check[] | null | undefined): 'none' | 'fail' | 'pendin
   return rollup.some(isPending) ? 'pending' : 'pass'
 }
 
-function stateOf(pr: RawPr): { state: string; tone: Tone } {
+/** Every state a pull request's row can say, in the order a sort puts them: ready, waiting, blocked, the rest. */
+export const STATES = [
+  'Approved', 'Checks passed',
+  'Checks running', 'Needs review',
+  'Conflicts', 'Checks failed', 'Changes requested',
+  'Draft', 'No checks',
+] as const
+
+function stateOf(pr: RawPr): { state: (typeof STATES)[number]; tone: Tone } {
   const checks = checksOf(pr.statusCheckRollup)
   if (pr.mergeable === 'CONFLICTING') return { state: 'Conflicts', tone: 'bad' }
   if (checks === 'fail') return { state: 'Checks failed', tone: 'bad' }
@@ -157,18 +167,20 @@ export function parseRepo(json: string): Repo {
   return { name: raw.nameWithOwner, url: raw.url, method, deletesBranch: raw.deleteBranchOnMerge === true }
 }
 
+const labelOf = (raw: { name?: string; color?: string }): Label => ({
+  name: clean(raw.name),
+  color: /^[0-9a-f]{6}$/i.test(raw.color ?? '') ? `#${raw.color}` : null,
+})
+
 const itemOf = (raw: RawItem) => ({
   number: raw.number,
   title: clean(raw.title),
   description: excerpt(raw.body),
   url: raw.url,
   author: clean(raw.author?.login) || 'ghost',
+  labels: (raw.labels ?? []).map(labelOf).filter(label => label.name),
+  createdAt: raw.createdAt ?? '',
   updatedAt: raw.updatedAt ?? '',
-})
-
-const labelOf = (raw: { name?: string; color?: string }): Label => ({
-  name: clean(raw.name),
-  color: /^[0-9a-f]{6}$/i.test(raw.color ?? '') ? `#${raw.color}` : null,
 })
 
 export const parsePrs = (json: string): PullRequest[] =>
@@ -182,7 +194,7 @@ export const parsePrs = (json: string): PullRequest[] =>
 export const parseIssues = (json: string): Issue[] =>
   (JSON.parse(json) as RawIssue[]).map(raw => ({
     ...itemOf(raw),
-    labels: (raw.labels ?? []).map(labelOf).filter(label => label.name),
+    assignees: (raw.assignees ?? []).map(one => clean(one.login)).filter(Boolean),
   }))
 
 export function age(since: string, now: number): string {

@@ -9,6 +9,7 @@ acme/app                             [ Refresh ]
 [ Pull requests 3 ] [ Issues 8 ]
 
 Search words of a title
+Sort Newest (usual)
 
 #42 Keep the sidebar open after a reload
 Reloading the window closed the sidebar, even when…
@@ -40,6 +41,19 @@ The panel opens when a session starts, on the list you chose last in any session
 While the panel has the keyboard, `1` and `2` switch tabs, `r` refreshes, and on the issues `p` turns Auto-pilot on or off and `s` starts it. The lists hold up to 50 pull requests and 50 issues. They refresh every 2 minutes, after each turn, and when you press **Refresh**.
 
 **Search**, above each list, narrows it as you type to the rows whose title has every word, in any order and in capitals or not. Part of a word is enough. The panel says how many rows match, and **Clear** brings them all back. Each list keeps its own search until you clear it or the panel shows another repo. Only the rows listed are searched, so at most the 50 most recent. While you type in the field, the keys above are text in it.
+
+**Sort**, under the search, says which order the list is in and changes it:
+
+| Order | Puts first |
+| --- | --- |
+| Newest (usual) | The one opened last, as on GitHub |
+| Oldest | The one opened first; each row then says when it was opened |
+| Title A to Z, Title Z to A | By title, with 9 before 10 |
+| Label | By the first of its labels from A to Z, and those without one last; pull requests then show their labels too |
+| Status, for pull requests | Approved, then checks passed, checks running, needs review, conflicts, checks failed, changes requested, draft and no checks |
+| Status, for issues | Those assigned to nobody, then the assigned ones; each row then says to whom |
+
+Rows that tie stay in GitHub's order. Each list keeps its own order until the session ends, also when the panel shows another repo. Only the rows listed are sorted, so Oldest starts at the oldest of the 50 most recent. Changing the order takes back an open question to merge or close.
 
 For a repo on github.com, the line under its name is GitHub's own status, from [githubstatus.com](https://www.githubstatus.com), so that an outage isn't mistaken for a problem with the repo:
 
@@ -101,7 +115,7 @@ When no session can be started, the panel says why and nothing runs. In a folder
 
 ## Limits
 
-GitHub only. No filters or sorting. A mobile app that can't draw a text field in a panel shows no search.
+GitHub only. No filters. A mobile app that can't draw a text field or a list of choices in a panel shows no search or no sorting.
 
 ## License
 
