@@ -3,22 +3,18 @@
 The Claude Code usage of every account [mcc](https://github.com/luongnv89/mcc) manages, in a panel beside your chat. Modeled on [rex-mcc](https://github.com/luongnv89/rex-extensions/tree/main/mcc), the same idea for the Rex terminal.
 
 ```text
-● Claude Code operational          [ Details ]
-cpu 23%  memory 61%  disk 74%
+● Claude Code operational    cpu 23%  mem 61%  disk 74%
 
-╭──────────────────────────────────────────╮
-│ ► work this folder                       │
-│ ◔ 25%         ◔ 24%          ● 97%!!     │
-│   5h · 1h27     week · 6d0h    fable     │
-╰──────────────────────────────────────────╯
-╭──────────────────────────────────────────╮
-│ personal                                 │
-│ ○ 8%                                     │
-│   week · 2d3h                            │
-│ ⚠ login expired. Run: mcc login personal │
-╰──────────────────────────────────────────╯
+╭─────────────────────╮ ╭─────────────────────╮
+│ ◎  ► work           │ │ ◎  personal         │
+│    week 24% · 6d0h  │ │    week 8% · 2d3h   │
+│    5h 25% · 1h27    │ │    5h —             │
+│    fable 97%!!      │ │ ⚠ login expired.    │
+│                     │ │ Run: mcc login      │
+│                     │ │ personal            │
+╰─────────────────────╯ ╰─────────────────────╯
 
-Looked up live 4m ago         [ Look up live ]
+Looked up live 4m ago   [ Details ] [ Look up live ]
 ```
 
 ## Install
@@ -33,12 +29,14 @@ It needs mcc 0.6 or later on macOS or Linux. Per-model limits, such as Fable's, 
 
 `/mcc-panel` opens it. It doesn't open by itself, and reads nothing while closed. While the panel has the keyboard, `d` shows the details and `r` looks up live.
 
-- **Each account** is a card, with a ring for each limit; in a terminal, which can't draw rings, a bar. It shows its 5-hour and weekly use and the time until each starts over, then any model with a weekly limit of its own. Devin has a day in place of the 5 hours. An API-key profile shows its estimated spend this month against its budget. `!` marks 80% or more and `!!` marks 95% or more.
+- **Each account** is a card with a double ring: the outer band is the week, the inner one the 5 hours, or the day for Devin. Beside it are the same limits in numbers, with the time until each starts over; `—` is a limit mcc has no reading of. An API-key profile has one band, its estimated spend this month against its budget. `!` marks 80% or more and `!!` marks 95% or more.
+- **Models** with a weekly limit of their own are listed under those once they are used; Details lists the unused ones too.
+- **Two cards share a line** when the panel is wide enough. A terminal can't draw rings, so there each limit is a bar.
 - **Order:** least used this week first.
 - **►** and a green border mark the profile `mcc run` starts in this chat's folder, when one is set for it or a parent folder. It isn't necessarily the account this chat runs on.
-- **A gray model ring or bar** was read more than an hour ago: mcc reads those limits only in a live lookup.
+- **A gray model number or bar** was read more than an hour ago: mcc reads those limits only in a live lookup.
 - **⚠** says what is wrong with an account and the command that fixes it.
-- **Details** adds when each account was last used and read, and when its login ends, if mcc knows.
+- **Details** adds unused models, when each account was last used and read, and when its login ends, if mcc knows.
 
 ### Look up live
 

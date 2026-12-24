@@ -20,6 +20,8 @@ const SERVICE_MS = 300_000
 const SERVICE_URL = 'https://status.claude.com/api/v2/components.json'
 const MCC_URL = 'https://github.com/luongnv89/mcc'
 const SHARED = 'board-1'
+// Cells across that hold two cards side by side.
+const TWO_CARDS = 40
 
 const SERVICES: Record<Service, { mark: string; word: string; color: string }> = {
   operational: { mark: '●', word: 'operational', color: 'success' },
@@ -210,51 +212,48 @@ export const register: Register = on => {
       )
     }
 
-    type Gauge = { label: string; percent: number; left: string; isOld: boolean }
-    const gaugeOf = (label: string, limit: Limit | null): Gauge[] =>
-      limit ? [{ label, percent: limit.percent, left: until(limit.resetsAt, now.now), isOld: false }] : []
+    /** `percent` is null for a limit mcc gave no reading of. */
+    type Gauge = { label: string; percent: number | null; left: string; isOld: boolean }
+    const gaugeOf = (label: string, limit: Limit | null): Gauge => ({
+      label, percent: limit?.percent ?? null, left: until(limit?.resetsAt ?? null, now.now), isOld: false,
+    })
+    const isQuiet = ({ percent, isOld }: Gauge) => percent === null || (isOld && percent < 80)
+    const gaugeTone = (gauge: Gauge): RingTone => (gauge.percent === null || isQuiet(gauge) ? 'inactive' : toneOf(gauge.percent))
 
-    const bar = ({ label, percent, left, isOld }: Gauge) => (
+    const bar = (gauge: Gauge) => gauge.percent !== null && (
       <Box alignItems="center" gap="sm">
-        <Box width={6} flexShrink={0}><Text dimColor wrap="truncate-end">{label}</Text></Box>
+        <Box width={6} flexShrink={0}><Text dimColor wrap="truncate-end">{gauge.label}</Text></Box>
         <Box flexGrow={1} height={1} backgroundColor="userMessageBackground">
           <Box
-            width={`${Math.min(100, Math.max(0, Math.round(percent)))}%`}
+            width={`${Math.min(100, Math.max(0, Math.round(gauge.percent)))}%`}
             height={1}
-            backgroundColor={isOld && percent < 80 ? 'inactive' : toneOf(percent)}
+            backgroundColor={gaugeTone(gauge)}
           />
         </Box>
         <Box width={14} flexShrink={0} justifyContent="flex-end">
-          <Text tabular dimColor={isOld && percent < 80}>{[percentText(percent), left].filter(Boolean).join(' · ')}</Text>
+          <Text tabular dimColor={isQuiet(gauge)}>{[percentText(gauge.percent), gauge.left].filter(Boolean).join(' · ')}</Text>
         </Box>
       </Box>
     )
 
-    const gauges = (all: Gauge[]) => {
-      if (!Svg) return all.map(bar)
+    // The numbers of one band. Only a high one is colored, so that it stands out.
+    const line = (gauge: Gauge) => (
+      <Box gap="xs">
+        <Box flexShrink={1}><Text size="caption" dimColor wrap="truncate-end">{gauge.label}</Text></Box>
+        <Text
+          size="caption"
+          weight="semibold"
+          tabular
+          dimColor={isQuiet(gauge)}
+          color={gauge.percent !== null && gauge.percent >= 80 ? toneOf(gauge.percent) : undefined}
+        >
+          {gauge.percent === null ? '—' : percentText(gauge.percent)}
+        </Text>
+        {gauge.left !== '' && <Text size="caption" dimColor tabular>· {gauge.left}</Text>}
+      </Box>
+    )
 
-      return all.length > 0 && (
-        <Box flexWrap="wrap" rowGap="xs">
-          {all.map(({ label, percent, left, isOld }) => (
-            // Three to a line, so the same limit lines up from card to card.
-            <Box width="33%" alignItems="center" gap="xs">
-              <Box flexShrink={0}>
-                <Svg
-                  source={ringSvg(percent, isOld && percent < 80 ? 'inactive' : toneOf(percent))}
-                  alt={`${label}: ${Math.round(percent)}% used`}
-                  width={RING_SIZE}
-                  height={RING_SIZE}
-                />
-              </Box>
-              <Box flexDirection="column" flexShrink={1}>
-                <Text size="caption" weight="semibold" tabular dimColor={isOld && percent < 80}>{percentText(percent)}</Text>
-                <Text size="caption" dimColor tabular wrap="truncate-end">{[label, left].filter(Boolean).join(' · ')}</Text>
-              </Box>
-            </Box>
-          ))}
-        </Box>
-      )
-    }
+    const isTwoAcross = Svg !== null && e.props.bodyColumns >= TWO_CARDS
 
     const accountCard = (account: Account) => {
       const problem = problemOf(account, now.issues[account.name], now.now)
@@ -263,58 +262,83 @@ export const register: Register = on => {
       const isHere = account.name === now.here
       const kind = account.isApiKey ? 'API key' : account.isDevin ? 'Devin' : account.isDefault && account.name !== 'default' ? 'default' : ''
       const facts = [
+        isHere && 'this folder',
         account.lastUsedAt && `used ${ago(account.lastUsedAt, now.now)}`,
         account.updatedAt && `read ${ago(account.updatedAt, now.now)}`,
         loginEndsAt && Date.parse(loginEndsAt) > now.now && !account.isApiKey && `login ends in ${until(loginEndsAt, now.now)}`,
       ].filter(Boolean)
 
-      const limits: Gauge[] = [
-        ...gaugeOf(account.isDevin ? '1d' : '5h', account.short),
-        ...gaugeOf('week', account.week),
-        ...account.models.map(model => ({
+      const isLimited = account.short !== null || account.week !== null
+      // The ring: the week outside, the 5 hours inside. An API key has its budget alone.
+      const bands: Gauge[] = spend
+        ? (spend.percent === null ? [] : [{ label: 'spend', percent: spend.percent, left: '', isOld: false }])
+        : isLimited ? [gaugeOf('week', account.week), gaugeOf(account.isDevin ? '1d' : '5h', account.short)] : []
+      // A model nobody has used yet says nothing: it waits under Details.
+      const models: Gauge[] = account.models
+        .filter(model => now.isDetailed || Math.round(model.percent) > 0)
+        .map(model => ({
           label: model.name.toLowerCase(), percent: model.percent, left: '', isOld: isStale(account.modelsUpdatedAt, now.now),
-        })),
-        ...(spend && spend.percent !== null ? [{ label: 'spend', percent: spend.percent, left: '', isOld: false }] : []),
-      ]
+        }))
+      const name = (
+        <Box gap="sm">
+          <Box flexShrink={1}>
+            <Text weight="semibold" color={isHere ? 'success' : undefined} wrap="truncate-end">{isHere ? '► ' : ''}{account.name}</Text>
+          </Box>
+          {kind && <Text size="caption" dimColor>{kind}</Text>}
+        </Box>
+      )
 
       return (
-        <Box flexDirection="column" paddingX="sm" paddingY="xs" borderStyle="round" borderColor={isHere ? 'success' : 'promptBorder'}>
-          <Box gap="sm">
-            <Text weight="semibold" color={isHere ? 'success' : undefined}>{isHere ? '► ' : ''}{account.name}</Text>
-            {(kind || isHere) && <Text dimColor>{[kind, isHere && 'this folder'].filter(Boolean).join(' · ')}</Text>}
-          </Box>
-          {gauges(limits)}
-          {spend && <Text dimColor>{spend.text}</Text>}
-          {!spend && !problem && !account.short && !account.week && <Text dimColor>No limits reported.</Text>}
-          {(account.overageUsd ?? 0) > 0 && <Text dimColor>Overage balance ${account.overageUsd?.toFixed(2)}</Text>}
-          {problem && <Text color="warning">⚠ {problem}</Text>}
-          {now.isDetailed && facts.length > 0 && <Text dimColor>{facts.join(' · ')}</Text>}
+        <Box
+          flexDirection="column"
+          width={isTwoAcross ? '49%' : '100%'}
+          gap="xs"
+          paddingX="sm"
+          paddingY="xs"
+          borderStyle="round"
+          borderColor={isHere ? 'success' : 'promptBorder'}
+        >
+          {!Svg || bands.length + models.length === 0 ? name : (
+            <Box alignItems="center" gap="sm">
+              {bands.length > 0 && (
+                <Box flexShrink={0}>
+                  <Svg
+                    source={ringSvg(bands.map(band => ({ percent: band.percent, tone: gaugeTone(band) })))}
+                    alt={bands.map(band => `${band.label}: ${band.percent === null ? 'no reading' : `${Math.round(band.percent)}% used`}`).join(', ')}
+                    width={RING_SIZE}
+                    height={RING_SIZE}
+                  />
+                </Box>
+              )}
+              <Box flexDirection="column" flexShrink={1}>
+                {name}
+                {[...bands, ...models].map(line)}
+              </Box>
+            </Box>
+          )}
+          {!Svg && [...bands, ...models].map(bar)}
+          {spend && <Text size="caption" dimColor>{spend.text}</Text>}
+          {!spend && !problem && !isLimited && <Text size="caption" dimColor>No limits reported.</Text>}
+          {(account.overageUsd ?? 0) > 0 && <Text size="caption" dimColor>Overage balance ${account.overageUsd?.toFixed(2)}</Text>}
+          {problem && <Text size="caption" color="warning">⚠ {problem}</Text>}
+          {now.isDetailed && facts.length > 0 && <Text size="caption" dimColor>{facts.join(' · ')}</Text>}
         </Box>
       )
     }
 
     const service = now.service && SERVICES[now.service.state]
-    const machine = now.machine && [['cpu', now.machine.cpu], ['memory', now.machine.memory], ['disk', now.machine.disk]] as const
+    const machine = now.machine && [['cpu', now.machine.cpu], ['mem', now.machine.memory], ['disk', now.machine.disk]] as const
 
     return (
       <Box flexDirection="column" gap="md">
-        <Box flexDirection="column">
-          <Box justifyContent="space-between" alignItems="center" gap="sm">
-            {service
-              ? <Text color={service.color}>{service.mark} Claude Code {service.word}</Text>
-              : <Text dimColor>Claude Code status…</Text>}
-            <Button
-              key="details"
-              label={now.isDetailed ? 'Less' : 'Details'}
-              hotkey="d"
-              dimColor
-              onPress={() => update($, view, one => ({ ...one, isDetailed: !one.isDetailed }))}
-            />
-          </Box>
+        <Box flexWrap="wrap" justifyContent="space-between" columnGap="md">
+          {service
+            ? <Text color={service.color}>{service.mark} Claude Code {service.word}</Text>
+            : <Text dimColor>Claude Code status…</Text>}
           {machine && (
             <Box gap="md">
               {machine.map(([name, percent]) => (
-                <Text dimColor={percent === null || percent < 80} color={percent !== null && percent >= 80 ? toneOf(percent) : undefined}>
+                <Text tabular dimColor={percent === null || percent < 80} color={percent !== null && percent >= 80 ? toneOf(percent) : undefined}>
                   {name} {percent === null ? '—' : `${Math.round(percent)}%`}
                 </Text>
               ))}
@@ -326,19 +350,37 @@ export const register: Register = on => {
         {now.liveError && <Text color="error">Live lookup failed: {now.liveError}</Text>}
         {!held && !now.readError && <Text dimColor>Reading mcc's usage…</Text>}
         {held && accounts.length === 0 && <Text dimColor>mcc has no accounts yet. Add one with: mcc add</Text>}
-        {accounts.length > 0 && <Box flexDirection="column" gap={Svg ? 'xs' : 0}>{accounts.map(accountCard)}</Box>}
+        {accounts.length > 0 && (
+          <Box
+            flexDirection={isTwoAcross ? 'row' : 'column'}
+            flexWrap={isTwoAcross ? 'wrap' : 'nowrap'}
+            justifyContent={isTwoAcross ? 'space-between' : 'flex-start'}
+            rowGap={Svg ? 'xs' : 0}
+          >
+            {accounts.map(accountCard)}
+          </Box>
+        )}
 
         {held && (
-          <Box justifyContent="space-between" alignItems="center" gap="sm">
+          <Box flexWrap="wrap" justifyContent="space-between" alignItems="center" columnGap="sm">
             <Text dimColor>
               {held.refreshedAt ? `Looked up live ${ago(held.refreshedAt, now.now)}` : 'Not looked up live yet'}
             </Text>
-            <Button
-              key="look-up"
-              label={now.isRefreshing ? 'Looking up…' : 'Look up live'}
-              hotkey="r"
-              onPress={() => lookUp($)}
-            />
+            <Box gap="sm">
+              <Button
+                key="details"
+                label={now.isDetailed ? 'Less' : 'Details'}
+                hotkey="d"
+                dimColor
+                onPress={() => update($, view, one => ({ ...one, isDetailed: !one.isDetailed }))}
+              />
+              <Button
+                key="look-up"
+                label={now.isRefreshing ? 'Looking up…' : 'Look up live'}
+                hotkey="r"
+                onPress={() => lookUp($)}
+              />
+            </Box>
           </Box>
         )}
       </Box>

@@ -99,14 +99,14 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
       await shows(/^96%!! · 2d2h$/)
       await shows(/^fable$/)
     } else {
-      // Beside each ring: the percent, then what it is of and when it starts over.
+      // The ring's bands, then the numbers of each beside it.
       await shows(/^12%$/)
       await shows(/^96%!!$/)
-      await shows(/^week · 2d2h$/)
+      await shows(/^· 2d2h$/)
       await shows(/^fable$/)
       const { source, alt } = (await ui.find({ type: 'Svg' }))?.props as { source: string; alt: string }
-      expect(alt).toBe('5h: 25% used')
-      expect(source).toBe(ringSvg(25, 'success'))
+      expect(alt).toBe('week: 12% used, 5h: 25% used')
+      expect(source).toBe(ringSvg([{ percent: 12, tone: 'success' }, { percent: 25, tone: 'success' }]))
     }
     await shows(/login expired\. Run: mcc login gone/)
     await shows(/login ends in 20h00\. Run: mcc login calm/)
@@ -127,7 +127,7 @@ test('Details adds the last use, the reading and the login end, and Less takes t
   const ui = await open($, w)
   expect(await ui.find({ type: 'Text', text: /used 1h ago/ })).toBeUndefined()
   await ui.press({ key: 'details' })
-  expect(await ui.find({ type: 'Text', text: /used 1h ago · read 6m ago · login ends in 20h00/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /this folder · used 1h ago · read 6m ago · login ends in 20h00/ })).toBeDefined()
   await ui.press({ key: 'details' })
   expect(await ui.find({ type: 'Text', text: /used 1h ago/ })).toBeUndefined()
   await ui.unmount()
@@ -214,10 +214,49 @@ test("the machine's figures are read, or left out when they can't be", () => {
   expect(cpuBetween(null, before)).toBeNull()
 })
 
-test('a ring is filled by its share, never past full, and empty at 0', () => {
-  const dash = (percent: number) => /stroke-dasharray="([\d.]+) ([\d.]+)"/.exec(ringSvg(percent, 'success'))?.slice(1).map(Number)
+test('a band is filled by its share, never past full, and empty at 0 or with no reading', () => {
+  const dash = (percent: number | null) =>
+    /stroke-dasharray="([\d.]+) ([\d.]+)"/.exec(ringSvg([{ percent, tone: 'success' }]))?.slice(1).map(Number)
   const [half = 0, whole = 0] = dash(50) ?? []
   expect(Math.abs(half * 2 - whole) < 0.2).toBe(true)
   expect(dash(140)).toEqual([whole, whole])
   expect(dash(0)).toBeUndefined()
+  expect(dash(null)).toBeUndefined()
+  // The second band lies inside the first.
+  const radii = [...ringSvg([{ percent: 0, tone: 'success' }, { percent: 0, tone: 'success' }]).matchAll(/ r="([\d.]+)"/g)].map(one => Number(one[1]))
+  expect(radii.length).toBe(2)
+  expect((radii[0] ?? 0) - (radii[1] ?? 0) > 5).toBe(true)
 })
+
+const one = (...profiles: unknown[]) => ({ ...USAGE, profiles })
+const model = (percent: number) => ({ extras: { updated_at: at(-0.1), models: [{ model: 'Fable', percent, resets_at: at(50) }] } })
+
+test('a limit with no reading keeps its place, and says so', async ($, on) => {
+  const w = world(on, { usage: one(profile('calm', 12, {}, { five_hour: null })) })
+  const ui = await open($, w)
+  expect((await ui.find({ type: 'Svg' }))?.props).toMatchObject({ alt: 'week: 12% used, 5h: no reading' })
+  expect(await ui.find({ type: 'Text', text: /^5h$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^—$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a model nobody has used waits under Details', async ($, on) => {
+  const w = world(on, { usage: one(profile('calm', 12, {}, model(0))) })
+  const ui = await open($, w)
+  expect(await ui.find({ type: 'Text', text: /^fable$/ })).toBeUndefined()
+  await ui.press({ key: 'details' })
+  expect(await ui.find({ type: 'Text', text: /^fable$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+for (const [bodyColumns, width] of [[46, '49%'], [30, '100%']] as const) {
+  test(`a panel ${bodyColumns} cells across gives a card ${width} of it`, async ($, on) => {
+    const w = world(on, { usage: one(profile('calm', 12)) })
+    await $.session.start({ cwd: '/work/app', surface: 'desktop', isInteractive: true })
+    await w.clock.settle()
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns }, surface: 'desktop' })
+    const cards = (await ui.findAll({ type: 'Box' })).filter(box => (box.props as { borderStyle?: string }).borderStyle)
+    expect(cards.map(box => (box.props as { width?: string }).width)).toEqual([width])
+    await ui.unmount()
+  })
+}
