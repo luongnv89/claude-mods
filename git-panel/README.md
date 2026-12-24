@@ -47,7 +47,7 @@ Each pull request says where it stands, in words and with a mark:
 
 Each issue shows its labels, with a dot in the color they have on GitHub. `+2` means that two more didn't fit.
 
-- **Merge** asks first and merges on the second press. It uses squash if the repo allows it, else a merge commit, else rebase. GitHub refuses the merge if the branch changed since the list was read. The panel never deletes the branch; the repo's own GitHub setting still applies.
+- **Merge** asks first and merges on the second press. It uses squash if the repo allows it, else a merge commit, else rebase. GitHub refuses the merge if the branch changed since the list was read. The panel never deletes the branch; the repo's own GitHub setting still applies. Once GitHub accepts the merge, the panel says that it merged, that it's waiting for its checks or the merge queue, or, when its state can't be read, only that the merge was sent. Then it refreshes the list.
 - **Close** asks first too, then closes the issue without resolving it.
 - **Review** and **Resolve** each start the IDD skill in a new session, and put no prompt in the current chat. These skills can commit, push and open pull requests, and a review can merge when the repo's `.idd.yml` says so.
 

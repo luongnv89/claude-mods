@@ -204,6 +204,29 @@ test('a refused merge keeps the row and says why', async ($, on) => {
   await ui.unmount()
 })
 
+for (const [name, view, says] of [
+  ['is still open', { stdout: '{"state":"OPEN"}' }, "Merge of #12 accepted; it's waiting for its checks or the merge queue."],
+  ["can't be read", { exitCode: 1, stderr: 'HTTP 502' }, 'Merge sent for #12; refreshing the list to see its state.'],
+  ['reads as nonsense', { stdout: 'oops' }, 'Merge sent for #12; refreshing the list to see its state.'],
+] as const) {
+  test(`an accepted merge whose pull request ${name} says only what is known`, async ($, on) => {
+    const w = world(on, { gh: args => args[0] === 'pr' && args[1] === 'view' ? view : undefined })
+    await $.session.start(START)
+    await w.clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'merge-12' })
+    await w.clock.advance(1000)
+    await ui.press({ key: 'confirm-merge-12' })
+
+    expect(await ui.find({ type: 'Text', text: says })).toBeDefined()
+    expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+    // The list is read again once the state was asked for.
+    const verbs = w.ran.map(argv => `${argv[1]} ${argv[2]}`)
+    expect(verbs.slice(verbs.indexOf('pr view'))).toContain('pr list')
+    await ui.unmount()
+  })
+}
+
 const open = async ($: Parameters<TestBody>[0], w: ReturnType<typeof world>, surface: 'desktop' | 'terminal' = 'desktop') => {
   await $.session.start({ ...START, surface })
   await w.clock.settle()
