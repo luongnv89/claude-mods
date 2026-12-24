@@ -24,7 +24,12 @@ const nameOf = (job: Job) => `${job.kind}-${job.number}`
 const promptOf = (job: Job) =>
   `Use the ${job.command} skill on ${WORK[job.kind].what} #${job.number} of ${job.repo.name}.`
 
-/** `cwd` is named only for a folder that isn't the session's own. */
+/**
+ * `cwd` is named only for a folder that isn't the session's own. In its own, a
+ * request to share the folder is refused to a session set up to move to a
+ * worktree, so there the choice is left to the app: the folder if it's a plain
+ * one, else a new worktree.
+ */
 export const desktopRequest = (job: Job, isInPlace: boolean, cwd: string | undefined) => ({
   tool: START_TOOL,
   initiation: 'user_asked',
@@ -35,7 +40,7 @@ export const desktopRequest = (job: Job, isInPlace: boolean, cwd: string | undef
   background:
     `The person pressed ${WORK[job.kind].verb} on #${job.number} in the Git Panel of another session. ` +
     `This session is for that one ${WORK[job.kind].what}: follow the skill's steps and the repo's own settings.`,
-  use_worktree: !isInPlace,
+  ...(isInPlace && cwd === undefined ? {} : { use_worktree: !isInPlace }),
   ...(cwd === undefined ? {} : { cwd }),
 }) as const
 

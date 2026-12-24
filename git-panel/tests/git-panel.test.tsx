@@ -42,6 +42,7 @@ type World = {
 
 const START_TOOL = 'mcp__ccd_session__start_session'
 const DESKTOP = { text: 'Started session local_ab12-cd (review-12).' }
+const worktreeAsked = (e: Record<string, unknown>) => ('use_worktree' in e ? e.use_worktree : 'left to the app')
 
 // Everything beneath the mod is played here: no gh, git or skill is ever run.
 function world(on: On, w: World = {}) {
@@ -210,8 +211,9 @@ test('on the desktop, Review and Resolve each start a session of their own', asy
   ])
   // The app refuses a brief whose background is shorter than this.
   expect(String(w.started[0]?.background).length >= 80).toBe(true)
-  // The first has the clean folder; the second must not share it.
-  expect(w.started.map(e => e.use_worktree)).toEqual([false, true])
+  // The first may have the clean folder, unless this chat has a worktree, which
+  // only the app knows; the second must not share it.
+  expect(w.started.map(worktreeAsked)).toEqual(['left to the app', true])
   // The title is anyone's text, and this chat is left alone.
   expect(JSON.stringify(w.started)).not.toContain('rm -rf')
   expect(w.prompts).toEqual([])
@@ -267,7 +269,7 @@ for (const [how, desktop, reason] of [
     expect(w.prompts).toEqual([])
     // The folder it had claimed is free again, and so is the button.
     await ui.press({ key: 'review-12' })
-    expect(w.started.map(e => e.use_worktree)).toEqual([false, false])
+    expect(w.started.map(worktreeAsked)).toEqual(['left to the app', 'left to the app'])
     await ui.unmount()
   })
 }
@@ -305,7 +307,7 @@ test('outside a repo it says so, and /git-panel <folder> points it at one', asyn
   })
   await w.clock.settle()
   await ui.press({ key: 'review-12' })
-  expect(w.started.map(e => [e.name, e.cwd])).toEqual([['review-12', '/home/me/code/app']])
+  expect(w.started.map(e => [e.name, e.cwd, worktreeAsked(e)])).toEqual([['review-12', '/home/me/code/app', false]])
   await ui.unmount()
 })
 
