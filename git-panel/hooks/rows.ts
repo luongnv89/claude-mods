@@ -1,5 +1,5 @@
 // Pure half of the lists: which rows are drawn of what GitHub answered.
-import type { Label, Order, Repo, Row, Search } from '../types'
+import type { Issue, Label, Listing, Narrowing, Opened, Order, Repo, Row, Search } from '../types'
 import { STATES } from './github'
 
 /** The search, when it was typed for this repo: another one starts without. */
@@ -42,13 +42,45 @@ const ORDERS: Record<Order, (a: Row, b: Row) => number> = {
 
 export const isOrder = (value: string): value is Order => Object.hasOwn(ORDERS, value)
 
-/** The rows a list draws, in the order it draws them: those whose title has every word of `text`. */
-export function visibleRows<R extends Row>(rows: R[], text: string, order: Order = 'newest'): R[] {
+export const ALL: Narrowing = { text: '', label: 'any', opened: 'any', status: 'any' }
+
+const DAY_MS = 86_400_000
+const OPENED: Record<Opened, (days: number) => boolean> = {
+  any: () => true,
+  day: days => days <= 1,
+  week: days => days <= 7,
+  month: days => days <= 30,
+  older: days => days > 30,
+}
+
+export const isOpened = (value: string): value is Opened => Object.hasOwn(OPENED, value)
+
+/** The listed pull requests that close an issue; null when the panel can't tell for all of them. */
+export const closersOf = (list: Listing, issue: Issue): number[] | null =>
+  list.prsError !== null || list.prs.some(pr => !pr.closes) ? null
+    : list.prs.filter(pr => pr.closes?.includes(issue.url)).map(pr => pr.number)
+
+/** Whether a row passes the filters. What the panel can't tell of an issue never hides it. */
+export const passes = (list: Listing, { label, opened, status }: Narrowing) => (row: Row): boolean => {
+  const hasLabel = label === 'any'
+    || (label === 'none' ? !row.labels.length : row.labels.some(one => `=${one.name}` === label))
+  if (!hasLabel || !OPENED[opened]((list.fetchedAt - Date.parse(row.createdAt)) / DAY_MS)) return false
+  if (status === 'any') return true
+  if ('state' in row) return row.state === status
+  const closers = closersOf(list, row)
+
+  return !closers || closers.length > 0 === (status === 'yes')
+}
+
+/** The rows a list draws, in the order it draws them: those that pass, and whose title has every word of `text`. */
+export function visibleRows<R extends Row>(
+  rows: R[], text: string, order: Order = 'newest', isPassing: (row: Row) => boolean = () => true,
+): R[] {
   const words = plain(text).split(/\s+/).filter(Boolean)
 
   return rows.filter(row => {
     const title = plain(row.title)
 
-    return words.every(word => title.includes(word))
+    return words.every(word => title.includes(word)) && isPassing(row)
   }).sort(ORDERS[order])
 }

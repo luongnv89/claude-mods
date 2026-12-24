@@ -9,7 +9,8 @@ acme/app                             [ Refresh ]
 [ Pull requests 3 ] [ Issues 8 ]
 
 Search words of a title
-Sort Newest (usual)
+Sort Newest (usual)  Label Any
+Opened Any  Status Any
 
 #42 Keep the sidebar open after a reload
 Reloading the window closed the sidebar, even when…
@@ -40,7 +41,7 @@ The panel opens when a session starts, on the list you chose last in any session
 
 While the panel has the keyboard, `1` and `2` switch tabs, `r` refreshes, and on the issues `p` turns Auto-pilot on or off and `s` starts it. The lists hold up to 50 pull requests and 50 issues. They refresh every 2 minutes, after each turn, and when you press **Refresh**.
 
-**Search**, above each list, narrows it as you type to the rows whose title has every word, in any order and in capitals or not. Part of a word is enough. The panel says how many rows match, and **Clear** brings them all back. Each list keeps its own search until you clear it or the panel shows another repo. Only the rows listed are searched, so at most the 50 most recent. While you type in the field, the keys above are text in it.
+**Search**, above each list, narrows it as you type to the rows whose title has every word, in any order and in capitals or not. Part of a word is enough. The panel says how many rows match, and **Clear** brings them all back, turning off the filters below too. Each list keeps its own search and filters until you clear them or the panel shows another repo. Only the rows listed are searched and filtered, so at most the 50 most recent. While you type in the field, the keys above are text in it.
 
 **Sort**, under the search, says which order the list is in and changes it:
 
@@ -54,6 +55,17 @@ While the panel has the keyboard, `1` and `2` switch tabs, `r` refreshes, and on
 | Status, for issues | Those assigned to nobody, then the assigned ones; each row then says to whom |
 
 Rows that tie stay in GitHub's order. Each list keeps its own order until the session ends, also when the panel shows another repo. Only the rows listed are sorted, so Oldest starts at the oldest of the 50 most recent. Changing the order takes back an open question to merge or close.
+
+Three filters, beside the sort, narrow a list further. A row must pass each one that's on, and the search:
+
+| Filter | Keeps |
+| --- | --- |
+| Label | The rows with that label, or `(none)` for those without any |
+| Opened | The rows opened in the last 24 hours, 7 days or 30 days, or longer ago than that; each row then says when |
+| Status, for pull requests | Those that stand there, in the words of their row |
+| PR, for issues | Those that a listed pull request closes, and each row then says which; or those that none does |
+
+`None listed` means none of the open pull requests the panel lists, so at most the 50 most recent. When the panel can't tell which issues have a pull request, it says so and that filter hides none. That happens when the pull requests can't be read, or when `gh` is too old to say what they close.
 
 For a repo on github.com, the line under its name is GitHub's own status, from [githubstatus.com](https://www.githubstatus.com), so that an outage isn't mistaken for a problem with the repo:
 
@@ -97,7 +109,7 @@ Titles and descriptions are never put in the prompt, since anyone can write thos
 
 The skill resolves and reviews them without asking. It also merges the pull requests it finds clean, unless the repo's `.idd.yml` says not to.
 
-Once the session starts, the mode ends and nothing stays checked. If it can't start, the panel says why and the checks stay. **Cancel** drops them, and so does showing another repo. An issue that leaves the list is no longer checked. One that a search hides stays checked and is started too; the panel says how many are hidden.
+Once the session starts, the mode ends and nothing stays checked. If it can't start, the panel says why and the checks stay. **Cancel** drops them, and so does showing another repo. An issue that leaves the list is no longer checked. One that a search or a filter hides stays checked and is started too; the panel says how many are hidden.
 
 Start it while the repo's folder is free (see below). The skill switches to the default branch as it goes, and git refuses that in a worktree while the folder itself is on that branch.
 
@@ -115,7 +127,7 @@ When no session can be started, the panel says why and nothing runs. In a folder
 
 ## Limits
 
-GitHub only. No filters. A mobile app that can't draw a text field or a list of choices in a panel shows no search or no sorting.
+GitHub only. A mobile app that can't draw a text field in a panel shows no search, and one that can't draw a list of choices shows no sorting or filters.
 
 ## License
 

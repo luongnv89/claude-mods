@@ -15,6 +15,8 @@ export const PR_ARGS = [
   'number,title,body,url,author,labels,isDraft,headRefName,headRefOid,createdAt,updatedAt,reviewDecision,statusCheckRollup,mergeable',
   '--jq', CUT_BODIES,
 ]
+// Asked for apart from the rest: a gh that doesn't know the field refuses the whole call.
+export const CLOSES_ARGS = ['pr', 'list', '--limit', String(LIMIT), '--json', 'number,closingIssuesReferences']
 export const ISSUE_ARGS = [
   'issue', 'list', '--limit', String(LIMIT), '--json',
   'number,title,body,url,author,labels,assignees,createdAt,updatedAt',
@@ -183,12 +185,25 @@ const itemOf = (raw: RawItem) => ({
   updatedAt: raw.updatedAt ?? '',
 })
 
-export const parsePrs = (json: string): PullRequest[] =>
+/** Which issues each pull request closes, by its number. Empty when gh's answer can't be read. */
+export function parseCloses(json: string): Map<number, string[]> {
+  try {
+    const raws = JSON.parse(json) as { number: number; closingIssuesReferences?: { url: string }[] }[]
+
+    return new Map(raws.flatMap(raw =>
+      raw.closingIssuesReferences ? [[raw.number, raw.closingIssuesReferences.map(issue => issue.url)] as const] : []))
+  } catch {
+    return new Map()
+  }
+}
+
+export const parsePrs = (json: string, closes: Map<number, string[]>): PullRequest[] =>
   (JSON.parse(json) as RawPr[]).map(raw => ({
     ...itemOf(raw),
     branch: clean(raw.headRefName),
     head: raw.headRefOid ?? '',
     ...stateOf(raw),
+    closes: closes.get(raw.number) ?? null,
   }))
 
 export const parseIssues = (json: string): Issue[] =>
@@ -212,11 +227,11 @@ const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f
 const cells = (text: string) => [...text].reduce((sum, char) => sum + (WIDE.test(char) ? 2 : 1), 0)
 
 const LABEL_CELLS = 18
-function shorten(name: string): string {
-  if (cells(name) <= LABEL_CELLS) return name
+export function shorten(name: string, room: number): string {
+  if (cells(name) <= room) return name
   let short = ''
   for (const char of name) {
-    if (cells(short + char) >= LABEL_CELLS) break
+    if (cells(short + char) >= room) break
     short += char
   }
 
@@ -232,7 +247,7 @@ export function fitLabels(labels: Label[], room: number): { shown: Label[]; hidd
   const shown: Label[] = []
   let used = 0
   for (const [i, label] of labels.entries()) {
-    const name = shorten(label.name)
+    const name = shorten(label.name, LABEL_CELLS)
     const width = (i ? 2 : 0) + 2 + cells(name)
     const hidden = labels.length - i - 1
     // Room for the count, should this be the last one shown.
