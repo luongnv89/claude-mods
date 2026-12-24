@@ -234,21 +234,22 @@ export const register: Register = on => {
       if (!Svg) return all.map(bar)
 
       return all.length > 0 && (
-        <Box flexWrap="wrap" gap="sm">
+        <Box flexWrap="wrap" rowGap="xs">
           {all.map(({ label, percent, left, isOld }) => (
-            <Box flexDirection="column" alignItems="center" width={12}>
-              <Box position="relative">
+            // Three to a line, so the same limit lines up from card to card.
+            <Box width="33%" alignItems="center" gap="xs">
+              <Box flexShrink={0}>
                 <Svg
                   source={ringSvg(percent, isOld && percent < 80 ? 'inactive' : toneOf(percent))}
                   alt={`${label}: ${Math.round(percent)}% used`}
                   width={RING_SIZE}
                   height={RING_SIZE}
                 />
-                <Box position="absolute" top={0} left={0} right={0} bottom={0} alignItems="center" justifyContent="center">
-                  <Text size="footnote" weight="semibold" tabular dimColor={isOld && percent < 80}>{percentText(percent)}</Text>
-                </Box>
               </Box>
-              <Text size="caption" dimColor tabular wrap="truncate-end">{[label, left].filter(Boolean).join(' · ')}</Text>
+              <Box flexDirection="column" flexShrink={1}>
+                <Text size="caption" weight="semibold" tabular dimColor={isOld && percent < 80}>{percentText(percent)}</Text>
+                <Text size="caption" dimColor tabular wrap="truncate-end">{[label, left].filter(Boolean).join(' · ')}</Text>
+              </Box>
             </Box>
           ))}
         </Box>
@@ -277,7 +278,7 @@ export const register: Register = on => {
       ]
 
       return (
-        <Box flexDirection="column" gap="xs" paddingX="sm" paddingY="xs" borderStyle="round" borderColor={isHere ? 'success' : 'promptBorder'}>
+        <Box flexDirection="column" paddingX="sm" paddingY="xs" borderStyle="round" borderColor={isHere ? 'success' : 'promptBorder'}>
           <Box gap="sm">
             <Text weight="semibold" color={isHere ? 'success' : undefined}>{isHere ? '► ' : ''}{account.name}</Text>
             {(kind || isHere) && <Text dimColor>{[kind, isHere && 'this folder'].filter(Boolean).join(' · ')}</Text>}
@@ -325,7 +326,7 @@ export const register: Register = on => {
         {now.liveError && <Text color="error">Live lookup failed: {now.liveError}</Text>}
         {!held && !now.readError && <Text dimColor>Reading mcc's usage…</Text>}
         {held && accounts.length === 0 && <Text dimColor>mcc has no accounts yet. Add one with: mcc add</Text>}
-        {accounts.length > 0 && <Box flexDirection="column" gap={Svg ? 'sm' : 0}>{accounts.map(accountCard)}</Box>}
+        {accounts.length > 0 && <Box flexDirection="column" gap={Svg ? 'xs' : 0}>{accounts.map(accountCard)}</Box>}
 
         {held && (
           <Box justifyContent="space-between" alignItems="center" gap="sm">

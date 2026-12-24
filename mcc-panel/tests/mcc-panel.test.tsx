@@ -99,7 +99,7 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
       await shows(/^96%!! · 2d2h$/)
       await shows(/^fable$/)
     } else {
-      // The ring holds the percent; what it is of and when it starts over go under it.
+      // Beside each ring: the percent, then what it is of and when it starts over.
       await shows(/^12%$/)
       await shows(/^96%!!$/)
       await shows(/^week · 2d2h$/)

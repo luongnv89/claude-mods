@@ -1,7 +1,8 @@
 // A limit's use as a ring, for the surfaces that draw SVG. The drawing is
 // isolated from the page, so it can't use theme colors: these read on light and dark.
-const SIZE = 64
-const STROKE = 6
+// As tall as the two short lines of text beside it.
+const SIZE = 28
+const STROKE = 4
 const RADIUS = (SIZE - STROKE) / 2
 const LENGTH = 2 * Math.PI * RADIUS
 const COLORS = { success: '#2f9e5f', warning: '#d08a1d', error: '#d9483b', inactive: '#8a8a8a' } as const
