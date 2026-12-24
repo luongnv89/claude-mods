@@ -172,6 +172,7 @@ function world(on: On, w: World = {}) {
 }
 
 const START = { cwd: '/work/app', surface: 'desktop', isInteractive: true } as const
+const STATUS = /GitHub (?:operational|degraded|outage|maintenance|status)/
 
 for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
   test(`lists, merges and closes on ${surface}`, async ($, on) => {
@@ -445,6 +446,8 @@ test('outside a repo it says so, and /git-panel <folder> points it at one', asyn
   await w.clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /Not a git repository/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: STATUS })).toBeUndefined()
+  expect(w.fetched).toEqual([])
 
   await $.command.run({
     command: 'git-panel', args: '~/code/app',
@@ -572,6 +575,8 @@ test('git that cannot run is not taken for a folder without a repo', async ($, o
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /Couldn't run git in \/broken/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Not a git repository/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: STATUS })).toBeUndefined()
+  expect(w.fetched).toEqual([])
   await ui.unmount()
 })
 
@@ -988,8 +993,6 @@ test('when the choice can be neither read nor kept, the panel still opens and sw
   expect(await chosenTab(ui)).toBe('issues')
   await ui.unmount()
 })
-
-const STATUS = /GitHub (?:operational|degraded|outage|maintenance|status)/
 
 for (const [indicator, says, color] of [
   ['none', '● GitHub operational', 'success'],
