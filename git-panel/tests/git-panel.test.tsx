@@ -1,5 +1,6 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
 
 const PANE = {
   plugin: 'git-panel',
@@ -31,12 +32,23 @@ type World = {
   commands?: string[]
   gh?: (args: string[]) => { exitCode?: number; stdout?: string; stderr?: string } | undefined
   hasGhOnPath?: boolean
+  /** What the desktop app's start tool answers; left out, there is no such tool. */
+  desktop?: { text: string; isError?: true } | { deny: string }
+  /** What `claude --bg` answers. */
+  claude?: { exitCode?: number; stdout?: string; stderr?: string }
+  isDirty?: boolean
+  isBusy?: boolean
 }
+
+const START_TOOL = 'mcp__ccd_session__start_session'
+const DESKTOP = { text: 'Started session local_ab12-cd (review-12).' }
 
 // Everything beneath the mod is played here: no gh, git or skill is ever run.
 function world(on: On, w: World = {}) {
   const ran: string[][] = []
   const prompts: string[] = []
+  const started: Record<string, unknown>[] = []
+  const background: { argv: string[]; cwd?: string }[] = []
   const clock = mock.clock(on, { now: Date.parse('2026-01-03T00:00:00Z') })
   mock.env(on, { HOME: '/home/me' })
   on('command.register', () => ({ value: { command: 'git-panel' } }))
@@ -44,11 +56,20 @@ function world(on: On, w: World = {}) {
   on('ui.panes', () => ({ value: [{ id: 'git-panel', title: 'Git Panel', isShown: true, isFocused: false, isPlaced: true }] }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: w.cwd ?? '/work/app' }))
-  on('session.info', () => ({ value: { transcriptPath: '', state: { status: 'idle' as const } } }))
+  on('session.info', () => ({ value: { transcriptPath: '', state: { status: w.isBusy ? 'busy' as const : 'idle' as const } } }))
   on('command.list', () => ({
     value: (w.commands ?? ['issue-resolver', 'issue-pr-review']).map(name => ({ name, description: '', source: 'user' as const })),
   }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('tool.list', () => ({
+    value: w.desktop ? [{ name: START_TOOL, description: '', isMcp: true }] : [],
+  }) as never)
+  on('tool.call', (_, e) => {
+    started.push({ ...e })
+    const answer = w.desktop ?? { deny: 'no such tool' }
+
+    return ('deny' in answer ? answer : { result: {}, ...answer }) as never
+  })
   on('prompt.submit', (_, e) => {
     prompts.push(e.text)
 
@@ -62,8 +83,15 @@ function world(on: On, w: World = {}) {
     if (argv[0] === 'git') {
       const cwd = e.init?.cwd ?? ''
       if (cwd.startsWith('/broken')) return { deny: 'spawn refused' }
+      if (argv[1] === 'status') return answer(w.isDirty ? ' M a.ts\n' : '')
 
       return cwd.startsWith('/none') ? answer('', 128, 'fatal: not a git repository') : answer(`${cwd}\n`)
+    }
+    if (argv[0] === 'claude') {
+      background.push({ argv, cwd: e.init?.cwd })
+      const own = w.claude ?? { stdout: 'backgrounded · 773f0cdd · review-12\n' }
+
+      return answer(own.stdout ?? '', own.exitCode ?? 0, own.stderr ?? '')
     }
     if (argv[0] === 'gh' && w.hasGhOnPath === false) return { deny: 'ENOENT' }
     if (argv[1] === '--version') return answer('gh version 2')
@@ -80,7 +108,7 @@ function world(on: On, w: World = {}) {
   })
   const acts = () => ran.filter(argv => ['merge', 'close'].includes(argv[2] ?? ''))
 
-  return { clock, prompts, ran, acts }
+  return { clock, prompts, started, background, ran, acts }
 }
 
 const START = { cwd: '/work/app', surface: 'desktop', isInteractive: true } as const
@@ -156,42 +184,111 @@ test('a refused merge keeps the row and says why', async ($, on) => {
   await ui.unmount()
 })
 
-test('Review and Resolve run the IDD skill with the number alone', async ($, on) => {
-  const w = world(on, { commands: ['idd:issue-resolver', 'issue-pr-review', 'idd:issue-pr-review'] })
-  await $.session.start(START)
+const open = async ($: Parameters<TestBody>[0], w: ReturnType<typeof world>, surface: 'desktop' | 'terminal' = 'desktop') => {
+  await $.session.start({ ...START, surface })
   await w.clock.settle()
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  return $.ui.mount({ ...PANE, surface })
+}
+
+test('on the desktop, Review and Resolve each start a session of their own', async ($, on) => {
+  const w = world(on, { desktop: DESKTOP, commands: ['idd:issue-resolver', 'issue-pr-review', 'idd:issue-pr-review'] })
+  const ui = await open($, w)
   await ui.press({ key: 'review-12' })
+  expect(await ui.find({ type: 'Text', text: /Review of #12 started in a new session. Open it from the sidebar/ })).toBeDefined()
   await ui.press({ key: 'tab-issues' })
   await ui.press({ key: 'resolve-7' })
 
-  expect(w.prompts).toEqual([
-    'Use the issue-pr-review skill on pull request #12 of acme/app, checked out at /work/app.',
-    'Use the idd:issue-resolver skill on issue #7 of acme/app, checked out at /work/app.',
+  expect(w.started.map(e => [e.tool, e.initiation, e.name, e.prompt, e.cwd])).toEqual([
+    [START_TOOL, 'user_asked', 'review-12', 'Use the issue-pr-review skill on pull request #12 of acme/app.', undefined],
+    [START_TOOL, 'user_asked', 'resolve-7', 'Use the idd:issue-resolver skill on issue #7 of acme/app.', undefined],
   ])
-  // No second run of the same one until its turn has ended.
-  expect(await ui.find({ key: 'resolve-7' })).toBeUndefined()
-  await $.turn.complete({ turnId: 't1', answer: '', isAborted: false, reason: 'answer', durationMs: 1 })
-  await w.clock.settle()
-  expect(await ui.find({ key: 'resolve-7' })).toBeDefined()
+  // The app refuses a brief whose background is shorter than this.
+  expect(String(w.started[0]?.background).length >= 80).toBe(true)
+  // The first has the clean folder; the second must not share it.
+  expect(w.started.map(e => e.use_worktree)).toEqual([false, true])
+  // The title is anyone's text, and this chat is left alone.
+  expect(JSON.stringify(w.started)).not.toContain('rm -rf')
+  expect(w.prompts).toEqual([])
+  expect(w.background).toEqual([])
+  await ui.unmount()
+})
+
+test('in a terminal, a background session starts in the folder, then in a worktree', async ($, on) => {
+  const w = world(on)
+  const ui = await open($, w, 'terminal')
+  await ui.press({ key: 'review-12' })
+  expect(await ui.find({ type: 'Text', text: /claude attach 773f0cdd/ })).toBeDefined()
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'resolve-7' })
+
+  expect(w.background).toEqual([
+    {
+      argv: ['claude', '--bg', '--name', 'review-12', '--settings', '{"worktree":{"bgIsolation":"none"}}',
+        'Use the issue-pr-review skill on pull request #12 of acme/app.'],
+      cwd: '/work/app',
+    },
+    {
+      argv: ['claude', '--bg', '--name', 'resolve-7', '--worktree', 'resolve-7',
+        'Use the issue-resolver skill on issue #7 of acme/app.'],
+      cwd: '/work/app',
+    },
+  ])
+  expect(w.prompts).toEqual([])
+  await ui.unmount()
+})
+
+for (const [why, more] of [['uncommitted changes', { isDirty: true }], ['a turn at work in it', { isBusy: true }]] as const) {
+  test(`a folder with ${why} is left alone: the session gets a worktree`, async ($, on) => {
+    const w = world(on, { desktop: DESKTOP, ...more })
+    const ui = await open($, w)
+    await ui.press({ key: 'review-12' })
+    expect(w.started.map(e => e.use_worktree)).toEqual([true])
+    await ui.unmount()
+  })
+}
+
+for (const [how, desktop, reason] of [
+  ['refuses', { deny: 'not now' }, /No session started for #12: not now/],
+  ['fails', { text: 'Folder not trusted', isError: true }, /No session started for #12: Folder not trusted/],
+  ['answers without a session', { text: 'Waiting for the user.' }, /No session started for #12: Waiting for the user/],
+] as const) {
+  test(`when the app ${how}, the panel says why and nothing else is tried`, async ($, on) => {
+    const w = world(on, { desktop })
+    const ui = await open($, w)
+    await ui.press({ key: 'review-12' })
+    expect(await ui.find({ type: 'Text', text: reason })).toBeDefined()
+    expect(w.background).toEqual([])
+    expect(w.prompts).toEqual([])
+    // The folder it had claimed is free again, and so is the button.
+    await ui.press({ key: 'review-12' })
+    expect(w.started.map(e => e.use_worktree)).toEqual([false, false])
+    await ui.unmount()
+  })
+}
+
+test('when claude cannot start one, the panel says why', async ($, on) => {
+  const w = world(on, { claude: { exitCode: 1, stderr: 'Workspace not trusted. Run `claude` once.' } })
+  const ui = await open($, w, 'terminal')
+  await ui.press({ key: 'review-12' })
+  expect(await ui.find({ type: 'Text', text: /No session started for #12: Workspace not trusted/ })).toBeDefined()
+  expect(w.prompts).toEqual([])
   await ui.unmount()
 })
 
 test('without the skill, nothing starts', async ($, on) => {
-  const w = world(on, { commands: ['compact'] })
-  await $.session.start(START)
-  await w.clock.settle()
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const w = world(on, { desktop: DESKTOP, commands: ['compact'] })
+  const ui = await open($, w)
   await ui.press({ key: 'review-12' })
 
-  expect(w.prompts).toEqual([])
+  expect(w.started).toEqual([])
   expect(await ui.find({ key: 'review-12' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /issue-pr-review skill isn't installed/ })).toBeDefined()
   await ui.unmount()
 })
 
 test('outside a repo it says so, and /git-panel <folder> points it at one', async ($, on) => {
-  const w = world(on, { cwd: '/none' })
+  const w = world(on, { cwd: '/none', desktop: DESKTOP })
   await $.session.start({ ...START, cwd: '/none' })
   await w.clock.settle()
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -203,8 +300,7 @@ test('outside a repo it says so, and /git-panel <folder> points it at one', asyn
   })
   await w.clock.settle()
   await ui.press({ key: 'review-12' })
-  expect(w.prompts[0]).toContain('issue-pr-review skill on pull request #12')
-  expect(w.prompts[0]).toContain('/home/me/code/app')
+  expect(w.started.map(e => [e.name, e.cwd])).toEqual([['review-12', '/home/me/code/app']])
   await ui.unmount()
 })
 

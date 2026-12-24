@@ -50,8 +50,10 @@ export type View = {
   isLoading: boolean
   ask: Ask | null
   busy: { kind: 'merge' | 'close'; number: number } | null
-  /** Skill runs asked for and not finished yet, as `resolve-12`. */
-  started: string[]
+  /** Sessions being started, as `resolve-12`. */
+  starting: string[]
+  /** Folders the panel has started a session in, not in a worktree of its own. */
+  occupied: string[]
   notice: { tone: Tone; text: string } | null
 }
 
