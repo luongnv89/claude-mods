@@ -1567,6 +1567,10 @@ test('a filtered row says when it was opened, and which pull requests close it',
   await ui.select({ key: 'status-issues', value: 'yes' })
   expect(await ui.find({ type: 'Text', text: 'bob · PR #5, #3 · 3h' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'bob · PR #5 · 3h' })).toBeDefined()
+  // The assignees, who can be many, are what a narrow panel cuts.
+  await ui.select({ key: 'order-issues', value: 'status' })
+  await ui.select({ key: 'opened-issues', value: 'week' })
+  expect(await ui.find({ type: 'Text', text: 'bob · opened 1d ago · PR #5, #3 · unassigned' })).toBeDefined()
   await ui.unmount()
 })
 

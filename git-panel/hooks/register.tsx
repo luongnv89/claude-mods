@@ -732,15 +732,18 @@ export const register: Register = on => {
     const issueRow = (issue: Issue) => {
       const isAsking = isSame(now.ask, 'close', issue.number)
       const closers = (narrowed.issues.status === 'yes' && list && closersOf(list, issue)) || []
+      const said = ageOf(issue, 'issues')
+      // The assignees, who can be many, come last of these: the end of the line is what gets cut.
+      const why = [
+        ...(closers.length ? [`PR ${closers.map(number => `#${number}`).join(', ')}`] : []),
+        ...(now.order.issues === 'status' ? [issue.assignees.length ? `assigned to ${issue.assignees.join(', ')}` : 'unassigned'] : []),
+      ]
 
       return (
         <Box flexDirection="column">
           {heading(issue)}
           <Text dimColor wrap="truncate-end">
-            {issue.author} ·{' '}
-            {now.order.issues === 'status' && `${issue.assignees.length ? `assigned to ${issue.assignees.join(', ')}` : 'unassigned'} · `}
-            {closers.length > 0 && `PR ${closers.map(number => `#${number}`).join(', ')} · `}
-            {ageOf(issue, 'issues')}
+            {[issue.author, ...(isByOpened('issues') ? [said, ...why] : [...why, said])].join(' · ')}
           </Text>
           {issue.labels.length > 0 && labelLine(now.order.issues === 'label' ? sortLabels(issue.labels) : issue.labels)}
           {piloted ? (
