@@ -667,3 +667,56 @@ test('a session on many issues has a short name, and names them all in its promp
   expect(request.title).toBe('Auto-pilot 5 issues of acme/app')
   expect(request.prompt).toContain('--issues 1201,1202,1203,1204,1205 ')
 })
+
+const twoRepos = (name: () => string) => (args: string[]) => args[0] === 'repo'
+  ? { stdout: JSON.stringify({ ...REPO, nameWithOwner: `acme/${name()}`, url: `https://github.com/acme/${name()}` }) } : undefined
+
+test('issues checked in one repo are never sent to another, whenever the panel moves on', async ($, on) => {
+  let name = 'app'
+  const w = world(on, { commands: SKILLS, desktop: DESKTOP, gh: twoRepos(() => name) })
+  const ui = await open($, w)
+  await ui.press({ key: 'tab-issues' })
+  // Start pressed at each step of the refresh that brings the other repo.
+  for (let steps = 0; steps < 400; steps += 4) {
+    name = 'app'
+    await ui.press({ key: 'refresh' })
+    await ui.press({ key: 'autopilot' })
+    await ui.press({ key: 'check-7' })
+    name = 'other'
+    const moved = ui.press({ key: 'refresh' })
+    for (let i = 0; i < steps; i++) await Promise.resolve()
+    // Once the other repo is drawn, there is no Start to press.
+    await ui.press({ key: 'autopilot-start' }).catch(() => {})
+    await moved
+  }
+
+  const sent = w.started.map(e => String(e.prompt).match(/acme\/\w+/)?.[0])
+  expect(sent.length).toBeGreaterThan(0)
+  expect(sent.length).toBeLessThan(100)
+  expect(sent.filter(repo => repo !== 'acme/app')).toEqual([])
+  await ui.unmount()
+})
+
+test("one repo's start does not end the mode of another", async ($, on) => {
+  let name = 'app'
+  let answer = (_: Answer) => {}
+  const w = world(on, {
+    commands: SKILLS, gh: twoRepos(() => name),
+    desktop: () => new Promise<Answer>(resolve => { answer = resolve }),
+  })
+  const ui = await open($, w)
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'autopilot' })
+  await ui.press({ key: 'check-7' })
+  const pressed = ui.press({ key: 'autopilot-start' })
+  while (!w.started.length) await w.clock.settle()
+  name = 'other'
+  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'autopilot' })
+  await ui.press({ key: 'check-7' })
+  answer(DESKTOP)
+  await pressed
+
+  expect((await ui.find({ key: 'autopilot-start' }))?.props.label).toBe('Start 1')
+  await ui.unmount()
+})

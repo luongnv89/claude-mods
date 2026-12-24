@@ -59,11 +59,13 @@ Titles and descriptions are never put in the prompt, since anyone can write thos
 
 1. Press it. Each issue then has a **Check** button in place of **Close** and **Resolve**.
 2. Check the issues to work on. **Start** appears with the first one, and says how many are checked.
-3. Press **Start**. One new session runs the IDD `auto-pilot` skill on those issues and no others, in the list's order.
+3. Press **Start**. One new session runs the IDD `auto-pilot` skill on those issues and no others; the skill picks the order.
 
-The skill resolves and reviews them without asking, and merges when the repo's `.idd.yml` lets it.
+The skill resolves and reviews them without asking. It also merges the pull requests it finds clean, unless the repo's `.idd.yml` says not to.
 
-Once the session starts, the mode ends and nothing stays checked. If it can't start, the panel says why and the checks stay. **Cancel** drops them. An issue that leaves the list is no longer checked.
+Once the session starts, the mode ends and nothing stays checked. If it can't start, the panel says why and the checks stay. **Cancel** drops them, and so does showing another repo. An issue that leaves the list is no longer checked.
+
+Start it while the repo's folder is free (see below). The skill switches to the default branch as it goes, and git refuses that in a worktree while the folder itself is on that branch.
 
 ### Where the new session is
 

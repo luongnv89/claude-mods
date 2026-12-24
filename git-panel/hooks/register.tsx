@@ -236,14 +236,15 @@ const keyOf = (repo: Repo, kind: Job['kind'], number?: number) =>
  * Runs the IDD skill in a new session, and sends this chat no prompt. The desktop
  * app may itself tell this chat when that session ends: its tool can't turn that off.
  */
-async function start($: $, kind: Job['kind'], numbers: number[]) {
+async function start($: $, kind: Job['kind'], numbers: number[], from: Repo) {
   const { skill, verb } = WORK[kind]
   const refs = refsOf(numbers)
   const list = await read($, listing)
-  if (!list?.repo) {
+  // The numbers are `from`'s: in a repo listed since the press they'd be other items.
+  if (list?.repo?.url !== from.url) {
     // No row is left to say it in.
     return void (await patch($, {
-      ask: null, notice: { tone: 'bad', text: `No session started for ${refs}: the repo is no longer listed` },
+      ask: null, notice: { tone: 'bad', text: `No session started for ${refs}: ${from.name} is no longer listed` },
     }))
   }
   const { repo, root } = list
@@ -310,9 +311,9 @@ const toggleCheck = ($: $, repo: Repo, number: number) =>
   })
 
 /** On what is checked and listed at the press, which may be less than what was drawn. */
-async function startAutopilot($: $) {
+async function startAutopilot($: $, from: Repo) {
   const numbers = checkedIn(await read($, listing), (await read($, view)).autopilot)
-  if (numbers.length) await start($, 'autopilot', numbers)
+  if (numbers.length) await start($, 'autopilot', numbers, from)
 }
 
 export const register: Register = on => {
@@ -409,17 +410,20 @@ export const register: Register = on => {
     const isStarting = (kind: Job['kind'], number?: number) =>
       list?.repo != null && now.starting.includes(keyOf(list.repo, kind, number))
 
-    const work = (kind: Job['kind'], number: number, isPrimary: boolean) =>
-      isStarting(kind, number) ? (
-        <Text dimColor>Starting…</Text>
-      ) : (
+    const work = (kind: Job['kind'], number: number, isPrimary: boolean) => {
+      const repo = list?.repo
+      if (!repo) return null
+      if (isStarting(kind, number)) return <Text dimColor>Starting…</Text>
+
+      return (
         <Button
           key={`${kind}-${number}`}
           label={WORK[kind].verb}
           variant={isPrimary ? 'primary' : 'secondary'}
-          onPress={() => start($, kind, [number])}
+          onPress={() => start($, kind, [number], repo)}
         />
       )
+    }
 
     const outcome = (kind: Job['kind'], number?: number) => {
       const result = list?.repo && now.results[keyOf(list.repo, kind, number)]
@@ -514,7 +518,7 @@ export const register: Register = on => {
                   label={`Start ${checked.length}`}
                   hotkey="s"
                   variant="primary"
-                  onPress={() => startAutopilot($)}
+                  onPress={() => startAutopilot($, repo)}
                 />
               )}
             </Box>
