@@ -129,7 +129,7 @@ The key that asks never answers, so holding it down never merges or closes. Sele
 
 In the settings, `b` keeps and `d` deletes the branch after a merge, `a` adds a profile, `1` to `9` open the first nine to be changed, and `y` saves or `n` cancels the open one.
 
-The rest has no key: Tab goes to the search, the sort, the filters, the other profiles offered, a profile's **Delete** and the fields and lists of the settings. After a question, the keyboard is on **Cancel**, and Tab goes on from there. After a yes to a merge or close, the next row is selected and has the keyboard. If the pull request or issue stays open, its own row is selected again, unless you selected another one meanwhile, and gets the keyboard back unless you moved that. In a text field every key is text, until Tab leaves it.
+The rest has no key: Tab goes to the search, the sort, the filters, the other profiles offered, a profile's **Delete** and the fields and lists of the settings. After a question, the keyboard is on **Cancel**, and Tab goes on from there. After a yes to a merge or close, the next row is selected and has the keyboard. If the pull request or issue stays open, a message over the chat says why, and its own row is selected again, unless you selected or used a row of that list meanwhile, or a search or filter hides it. It gets the keyboard back unless you moved that. In a text field every key is text, until Tab leaves it.
 
 `o`, `g` and their buttons have `gh` open the page, in the browser of the computer that Claude Code runs on. If that's not the one in front of you, use the links instead. When it can't, the panel gives the address, and a message over the chat does too.
 

@@ -193,6 +193,11 @@ const typeProfile = ($: $, id: string, change: Partial<Profile>) =>
 /** What was pressed goes with it, so the keyboard goes to what comes in its place. */
 const focusOn = ($: $, key: string) => void $.ui.focus({ requestId: PANE, key }).catch(() => undefined)
 
+/** Puts the keyboard on this button of a row and, once it's drawn, the whole row in view: what a question says is below its buttons. */
+const focusInRow = ($: $, number: number, key: string) =>
+  void $.ui.focus({ requestId: PANE, key }).catch(() => undefined)
+    .then(() => $.ui.scroll({ in: PANE, to: { key: `row-${number}` } })).catch(() => undefined)
+
 /** Closes the profile that is open, or says there why it couldn't be saved or deleted. */
 async function settleProfile($: $, id: string, why: string | null) {
   await update($, view, now => (
@@ -253,10 +258,8 @@ function homeOf(now: View, repo: Repo, tab: View['tab'], number: number): string
 }
 
 /** Brings the selected row into view and puts the keyboard on it. */
-async function landOn($: $, repo: Repo, tab: View['tab'], number: number) {
-  focusOn($, homeOf(await read($, view), repo, tab, number))
-  void $.ui.scroll({ in: PANE, to: { key: `row-${number}` } }).catch(() => undefined)
-}
+const landOn = async ($: $, repo: Repo, tab: View['tab'], number: number) =>
+  focusInRow($, number, homeOf(await read($, view), repo, tab, number))
 
 async function goTo($: $, repo: Repo, tab: View['tab'], number: number) {
   await select($, repo, tab, number)
@@ -265,8 +268,10 @@ async function goTo($: $, repo: Repo, tab: View['tab'], number: number) {
 
 /** How often the person moved the keyboard with Tab, an arrow or a click. */
 let moves = 0
-/** The row selected once a confirmed one is left, itself where it's the only one, and `moves` by then. */
-type Left = { selected: number; moves: number }
+/** How often the person selected or used a row of each list. */
+const uses = { prs: 0, issues: 0 }
+/** Those counts as a confirmed row is left. */
+type Left = { moves: number; uses: number }
 
 /** When each thing that asks nothing first was last done or tried, or pressed for again too soon after that. */
 const lastDone = new Map<string, number>()
@@ -473,7 +478,7 @@ async function askFor($: $, from: Repo, kind: Ask['kind'], number: number, head:
     return isAsked ? { ...now, ask: { kind, number, head, at, isBranchToGo, isTidying }, notice: null } : now
   })
   // On Cancel, never on Confirm: Enter, held down, would else answer its own question.
-  if (isAsked) focusOn($, `cancel-${number}`)
+  if (isAsked) focusInRow($, number, `cancel-${number}`)
 }
 
 /** The second press: takes the question, so only one press can ever act on it. */
@@ -617,20 +622,29 @@ async function tidy($: $, root: string, repo: Repo, sent: Sent, notice: Notice):
   }
 }
 
-/** Ends a merge or close whose row stays: selects it again, unless the person went on from the one selected meanwhile. */
+/** Whether a row is in its list, and neither the search nor a filter hides it. */
+function isDrawn(list: Listing, now: View, tab: View['tab'], number: number): boolean {
+  const narrowing = searchOf(now.search, list.repo)?.[tab] ?? ALL
+  const rows: Row[] = list[tab].filter(row => row.number === number)
+
+  return visibleRows(rows, narrowing.text, 'newest', passes(list, narrowing)).length > 0
+}
+
+/** Ends a merge or close whose row stays: selects it again, unless the person used a row of its list meanwhile. */
 async function stayOn($: $, from: Repo, { kind, number }: Ask, left: Left, notice: Notice) {
   const tab = kind === 'merge' ? 'prs' : 'issues'
-  const isListed = (await read($, listing))?.repo?.url === from.url
+  const list = await read($, listing)
   let isBack = false
   let isShown = false
   await update($, view, now => {
-    // A question there, of which profile, is a sign that they did.
-    isBack = isListed && selectedIn(now.selected, from, tab) === left.selected && now.ask?.number !== left.selected
+    isBack = uses[tab] === left.uses && list?.repo?.url === from.url && isDrawn(list, now, tab, number)
     isShown = now.page === 'lists' && now.tab === tab
     const { selected } = isBack ? selecting(now, from, tab, number) : now
 
     return { ...now, busy: null, notice, selected }
   })
+  // The panel's own line is above the lists, and may be scrolled out of view.
+  $.ui.toast(notice.text, { timeoutMs: TOAST_MS })
   // Never out of a field: what is typed next would be keys.
   if (isBack && isShown && moves === left.moves) await landOn($, from, tab, number)
 }
@@ -890,7 +904,7 @@ async function pressWork($: $, kind: Profiled, number: number, from: Repo) {
   }
   const at = await $.clock.now()
   await patch($, { ask: { kind, number, repo: from.url, at }, notice: null })
-  focusOn($, `cancel-${kind}-${number}`)
+  focusInRow($, number, `cancel-${kind}-${number}`)
 }
 
 async function pick($: $, kind: Profiled, number: number, from: Repo, profile: string) {
@@ -984,7 +998,9 @@ export const register: Register = on => {
     const number = e.origin.kind === 'person' && e.element ? rowOf(e.element) : null
     if (number !== null) {
       const repo = (await read($, listing))?.repo
-      if (repo) await select($, repo, (await read($, view)).tab, number)
+      const { tab } = await read($, view)
+      uses[tab]++
+      if (repo) await select($, repo, tab, number)
     }
 
     return moved
@@ -1032,11 +1048,13 @@ export const register: Register = on => {
     const rowKey = (number: number, key: string) => (number === selected ? key : undefined)
     /** What a button of a row does; pressing it selects the row. */
     const onRow = (number: number, act: () => unknown) => async () => {
+      uses[now.tab]++
       if (list?.repo) await select($, list.repo, now.tab, number)
       await act()
     }
 
     const step = async (repo: Repo, by: 1 | -1) => {
+      uses[now.tab]++
       const next = stepFrom(numbers, selectedIn((await read($, view)).selected, repo, now.tab), by)
       if (next !== undefined) await goTo($, repo, now.tab, next)
     }
@@ -1053,9 +1071,10 @@ export const register: Register = on => {
     )
     /** A confirmed row is about to leave: the keyboard goes on to the next, or to the list's own button. */
     const leaveRow = async (repo: Repo, number: number): Promise<Left> => {
-      const left = { selected: neighborOf(numbers, number) ?? number, moves }
-      if (left.selected === number) focusOn($, `tab-${now.tab}`)
-      else await goTo($, repo, now.tab, left.selected)
+      const left = { moves, uses: uses[now.tab] }
+      const next = neighborOf(numbers, number)
+      if (next === undefined) focusOn($, `tab-${now.tab}`)
+      else await goTo($, repo, now.tab, next)
 
       return left
     }
@@ -1184,7 +1203,7 @@ export const register: Register = on => {
         key={`open-${item.number}`}
         label={`Open #${item.number}`}
         hotkey={KEYS.open}
-        onPress={() => (list.repo ? openPage($, list, list.repo, now.tab, item) : undefined)}
+        onPress={onRow(item.number, () => (list.repo ? openPage($, list, list.repo, now.tab, item) : undefined))}
       >
         Open
       </Button>
