@@ -96,8 +96,8 @@ const AFTER_MERGE: { value: Settings['afterMerge']; label: string; means: string
 ]
 const GITLAB_STATUSES = { label: 'Status', options: [ANY, ...GITLAB_STATES.map(value => ({ value }))] }
 const NO_GH = 'GitHub CLI (gh) not found. Install it from https://cli.github.com'
-/** In what gh says when no remote is on a host that it knows. */
-const NO_GITHUB = 'known GitHub host'
+/** Whether gh says that no remote is on a host it knows, or that it's signed in to none. */
+const knowsNoHost = (reason: string) => reason.includes('known GitHub host') || reason.startsWith('To get started with GitHub CLI')
 /** Why some of the panel isn't there for a repo on GitLab, and what differs. */
 const ON_GITLAB = {
   prs: "Review isn't offered on GitLab: its skill works with GitHub only.",
@@ -349,7 +349,7 @@ async function isOnGitLab($: $, place: Place, root: string): Promise<boolean> {
 async function isNoGitHub($: $, root: string): Promise<boolean> {
   const ran = await gh($, REPO_ARGS, root)
 
-  return !ran.ok && (ran.reason.includes(NO_GITHUB) || ran.reason === NO_GH)
+  return !ran.ok && (knowsNoHost(ran.reason) || ran.reason === NO_GH)
 }
 
 async function fetchGitLab($: $, place: Place, base: Listing): Promise<Listing> {
@@ -396,7 +396,7 @@ async function fetchListing($: $, folder: string | null): Promise<Listing> {
   ])
   if (!repo.ok) {
     // Nothing tells a GitLab from another host by its name alone.
-    const hint = home && repo.reason.includes(NO_GITHUB)
+    const hint = home && knowsNoHost(repo.reason)
       ? ` If ${home.place.host} is a GitLab, sign in to it: glab auth login --hostname ${home.place.host}` : ''
 
     return { ...base, error: `${repo.reason}${hint}` }

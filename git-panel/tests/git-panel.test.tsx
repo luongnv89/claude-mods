@@ -94,6 +94,8 @@ type World = {
   commands?: string[]
   gh?: (args: string[]) => Ran | undefined | Promise<Ran>
   hasGhOnPath?: boolean
+  /** No gh anywhere. */
+  hasNoGh?: boolean
   /** What glab answers; where it's found, and the hosts it's signed in to. Left out, it isn't installed. */
   glab?: { path?: string; signedIn: string[]; api?: (args: string[]) => Ran | undefined }
   /** What the desktop app's start tool answers; left out, there is no such tool. */
@@ -252,6 +254,7 @@ function world(on: On, w: World = {}) {
 
       return answer(own.stdout ?? '', own.exitCode ?? 0, own.stderr ?? '')
     }
+    if (w.hasNoGh && /(?:^|\/)gh$/.test(argv[0] ?? '')) return { deny: 'ENOENT' }
     if (argv[0] === 'gh' && w.hasGhOnPath === false) return { deny: 'ENOENT' }
     if (argv[1] === '--version') return answer('gh version 2')
     ran.push(argv)
@@ -3127,10 +3130,20 @@ for (const origin of ['git@github-work:acme/app.git', 'https://github.acme.com/a
   }
 }
 
+test("with no gh at all, an origin on GitLab beside another host is GitLab's", async ($, on) => {
+  const w = world(on, {
+    ...ON_LAB, hasNoGh: true, remotes: () => remote('git@git.acme.test:acme/tools/app.git') + remote('git@github.acme.com:acme/app', 'mirror'),
+  })
+  const ui = await open($, w)
+  expect(await ui.find({ type: 'Text', text: /!12 MR 12/ })).toBeDefined()
+  await ui.unmount()
+})
+
 for (const [name, gh, isLab] of [
   ['gh can list it', undefined, false],
   ['gh fails for another reason', { exitCode: 1, stderr: 'HTTP 503' }, false],
   ['gh knows none of its hosts', { exitCode: 1, stderr: 'none of the git remotes point to a known GitHub host' }, true],
+  ['gh is signed in nowhere', { exitCode: 4, stderr: 'To get started with GitHub CLI, please run:  gh auth login' }, true],
 ] as const) {
   test(`an origin on GitLab beside a remote that may be on a GitHub is ${isLab ? "GitLab's" : 'left to gh'} when ${name}`, async ($, on) => {
     const w = world(on, {
@@ -3186,6 +3199,10 @@ test("glab is run where an app-launched session finds it, and never knows a host
     expect([env.GIT_DIR, env.GLAB_SEND_TELEMETRY, env.GLAB_CHECK_UPDATE, env.GITLAB_TOKEN, env.OAUTH_TOKEN, env.GLAB_DEBUG_HTTP])
       .toEqual(['/dev/null', 'false', 'false', '', '', 'false'])
   }
+  // Every other token, address and place to keep a token that glab reads from the environment.
+  for (const key of ['GITLAB_ACCESS_TOKEN', 'JOB_TOKEN', 'GLAB_IS_OAUTH2', 'GITLAB_API_HOST', 'GITLAB_SUBFOLDER', 'GITLAB_REPO',
+    'GLAB_API_PROTOCOL', 'API_PROTOCOL', 'GLAB_USE_KEYRING', 'USE_KEYRING']) expect([key, glabEnv('a.test')]).toEqual([key, expect.objectContaining({ [key]: '' })])
+  expect(glabEnv('a.test').GLAB_ENABLE_CI_AUTOLOGIN).toBe('false')
   for (const { args } of api) expect(args.slice(0, 3)).toEqual(HOSTED)
   await ui.unmount()
 })
@@ -3247,7 +3264,8 @@ for (const [name, answer, says] of [
 test('on GitLab, a fork\'s branch is kept, and one that GitLab itself deletes is left to it', async ($, on) => {
   const w = world(on, onLab(args => endpointOf(args).includes('/merge_requests?')
     ? { stdout: JSON.stringify([mr(12, { source_project_id: 78 }), mr(13, { force_remove_source_branch: true })]) }
-    : endpointOf(args).endsWith('/merge_requests/13') ? { stdout: JSON.stringify(mr(13, { state: 'merged', force_remove_source_branch: true })) } : undefined, DELETES))
+    : endpointOf(args).endsWith('/merge_requests/13') ? { stdout: JSON.stringify(mr(13, { state: 'merged', force_remove_source_branch: true })) } : undefined,
+  { ...DELETES, git: args => args[0] === 'symbolic-ref' ? { stdout: 'refs/heads/b13\n' } : args[0] === 'for-each-ref' ? { stdout: '' } : undefined }))
   const ui = await open($, w)
   await ui.press({ key: 'merge-12' })
   expect(await ui.find({ type: 'Text', text: /the branch is kept: it's in a fork/ })).toBeDefined()
@@ -3256,6 +3274,8 @@ test('on GitLab, a fork\'s branch is kept, and one that GitLab itself deletes is
   await w.clock.advance(1000)
   await ui.press({ key: 'confirm-merge-13' })
   expect(labWrites(w).length).toBe(1)
+  // The checkout is looked at then too.
+  expect(await ui.find({ type: 'Text', text: /^Merged !13. Your checkout stays as it is/ })).toBeDefined()
   await ui.unmount()
 })
 
