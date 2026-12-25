@@ -5,6 +5,7 @@ import type { TestBody } from 'claude-code/testing'
 import { deleteBranchArgs, excerpt, fitLabels, hasGitHubRemote, keptBecause } from '../hooks/github'
 import { desktopRequest } from '../hooks/launch'
 import { ALL, passes, visibleRows } from '../hooks/rows'
+import { labelProblem, promptProblem } from '../hooks/settings'
 
 const PANE = {
   plugin: 'git-panel',
@@ -2020,4 +2021,219 @@ test('only a name that git takes is ever sent', () => {
   for (const ref of ['..', '.', 'a/../b', '/a', 'a/', 'a//b', '.a', 'a b', 'a\nb', 'a?b', 'a*', 'a\\b', 'a:b', 'a@{1}', '\ud800']) {
     expect(why(ref)).toBe("its name isn't one git takes")
   }
+})
+
+// What each button starts, in the three ways there are: at once, on a card, and from a terminal.
+const WAYS = [
+  ['at once', 'desktop', { desktop: DESKTOP }],
+  ['on a card', 'desktop', { desktop: cardsOnly({ deny: REFUSAL }) }],
+  ['from a terminal', 'terminal', {}],
+] as const
+const pressAll = async (ui: Ui) => {
+  await ui.press({ key: 'review-12' })
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'resolve-7' })
+  await ui.press({ key: 'autopilot' })
+  await ui.press({ key: 'check-9' })
+  await ui.press({ key: 'check-7' })
+  await ui.press({ key: 'autopilot-start' })
+}
+/** The prompts that went out, each once: a card repeats that of the start it stands in for. */
+const sentBy = (w: ReturnType<typeof world>) => [
+  ...new Set([...w.started.map(e => e.prompt), ...w.background.map(one => one.argv.at(-1))].filter(Boolean)),
+]
+const save = (ui: Ui, field: string, text: string) => ui.input({ key: field, text })
+const PROMPTS = {
+  reviewPrompt: "Look at PR {number}, and {number} alone.\nSay $& and $1, don't merge.",
+  resolvePrompt: '/my-fix {number}',
+  autopilotPrompt: 'Work through {numbers} in order.',
+}
+const LABELS = { reviewLabel: 'Look', resolveLabel: '修复 it', autopilotLabel: 'All of them' }
+
+for (const [how, surface, more] of WAYS) {
+  test(`without the skills, each button sends the person's own prompt with only the number put in, ${how}`, async ($, on) => {
+    const w = world(on, { store: { settings: PROMPTS }, commands: ['compact'], gh: listed(() => [9, 8, 7]), ...more })
+    const ui = await open($, w, surface)
+    await pressAll(ui)
+
+    expect(sentBy(w)).toEqual([
+      "Look at PR 12, and 12 alone.\nSay $& and $1, don't merge.",
+      '/my-fix 7',
+      'Work through 9,7 in order.',
+    ])
+    const all = JSON.stringify([w.started, w.background])
+    for (const text of ['rm -rf', BODY, 'PR 12"', 'skill']) expect(all).not.toContain(text)
+    // The app refuses a shorter background.
+    for (const e of w.started.filter(one => one.background)) expect(String(e.background).length >= 80).toBe(true)
+    expect(w.prompts).toEqual([])
+    await ui.unmount()
+  })
+
+  test(`a button's own label changes nothing of what it starts, ${how}`, async ($, on) => {
+    const w = world(on, { store: { settings: LABELS }, commands: SKILLS, gh: listed(() => [9, 8, 7]), ...more })
+    const ui = await open($, w, surface)
+    await pressAll(ui)
+
+    expect(sentBy(w)).toEqual([
+      'Use the issue-pr-review skill on pull request #12 of acme/app.',
+      'Use the issue-resolver skill on issue #7 of acme/app.',
+      'Use the idd:auto-pilot skill with --issues 9,7 on acme/app: those issues and no others.',
+    ])
+    const all = JSON.stringify([w.started, w.background, w.toasts])
+    for (const text of Object.values(LABELS)) expect(all).not.toContain(text)
+    await ui.unmount()
+  })
+}
+
+for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+  test(`a button's label and prompt are saved, kept for the next session and cleared, on ${surface}`, async ($, on) => {
+    const w = world(on, { gh: listed(() => [8, 7]), ...(surface !== 'terminal' && { desktop: DESKTOP }) })
+    await $.session.start({ ...START, surface })
+    await w.clock.settle()
+    let ui = await $.ui.mount({ ...PANE, surface })
+    const labelOf = async (key: string) => (await ui.find({ key }))?.props.label
+    await ui.press({ key: 'settings' })
+
+    // Typed only: nothing is kept until it's saved.
+    await ui.input({ key: 'reviewLabel', text: ' Look ', kind: 'change' })
+    expect(await says(ui, 'Not saved')).toBeDefined()
+    expect(w.kept.get('settings')).toBeUndefined()
+    await ui.press({ key: 'save-reviewLabel' })
+    expect(await says(ui, 'Not saved')).toBeUndefined()
+    await save(ui, 'resolveLabel', 'Fix it')
+    await save(ui, 'autopilotLabel', 'Go')
+    await save(ui, 'resolvePrompt', 'Fix {number}')
+    expect(w.kept.get('settings')).toEqual({ reviewLabel: 'Look', resolveLabel: 'Fix it', autopilotLabel: 'Go', resolvePrompt: 'Fix {number}' })
+    await ui.unmount()
+
+    // Another session finds them without the settings ever being opened there.
+    await $.session.start({ ...START, surface })
+    await w.clock.settle()
+    ui = await $.ui.mount({ ...PANE, surface })
+    expect([await labelOf('review-12'), await labelOf('review-13')]).toEqual(['Look', 'Look'])
+    await ui.press({ key: 'tab-issues' })
+    expect([await labelOf('resolve-8'), await labelOf('resolve-7'), await labelOf('autopilot')]).toEqual(['Fix it', 'Fix it', 'Go'])
+
+    await ui.press({ key: 'settings' })
+    expect((await ui.find({ key: 'resolvePrompt' }))?.props.value).toBe('Fix {number}')
+    await ui.press({ key: 'clear-resolvePrompt' })
+    await ui.press({ key: 'clear-resolveLabel' })
+    // An empty field says the same.
+    await save(ui, 'autopilotLabel', '  ')
+    expect(await ui.find({ key: 'clear-resolvePrompt' })).toBeUndefined()
+    await ui.press({ key: 'settings' })
+    expect([await labelOf('resolve-7'), await labelOf('autopilot')]).toEqual(['Resolve', 'Auto-pilot'])
+    await ui.press({ key: 'resolve-7' })
+    expect(sentBy(w)).toEqual(['Use the issue-resolver skill on issue #7 of acme/app.'])
+    await ui.unmount()
+  })
+}
+
+for (const [what, field, text, why] of [
+  ['a label that is too long', 'reviewLabel', 'x'.repeat(21), /^It's too long: 21 characters wide, and 20 fit\.$/],
+  ['a prompt without the number', 'reviewPrompt', 'Review it', /^It has to say where the pull request's number goes, with \{number\}\.$/],
+  ['an Auto-pilot prompt without the numbers', 'autopilotPrompt', 'Do them', /^It has to say where the numbers of the issues go, with \{numbers\}\.$/],
+  ['a prompt that asks for the title', 'resolvePrompt', 'Fix {number}: {title}', /^\{title\} can't be filled in: only \{number\} can\.$/],
+] as const) {
+  test(`${what} is refused with the reason, and stays in its field`, async ($, on) => {
+    const w = world(on)
+    const ui = await open($, w)
+    await ui.press({ key: 'settings' })
+    await save(ui, field, text)
+    expect(await says(ui, why)).toBeDefined()
+    expect(w.kept.get('settings')).toBeUndefined()
+    expect((await ui.find({ key: field }))?.props.value).toBe(text)
+
+    // The reason goes with the next edit, and Cancel brings back what is saved.
+    await ui.input({ key: field, text: `${text}!`, kind: 'change' })
+    expect(await says(ui, why)).toBeUndefined()
+    await ui.press({ key: `cancel-${field}` })
+    expect((await ui.find({ key: field }))?.props.value).toBe('')
+    expect(w.focused).toEqual([field])
+    await ui.unmount()
+  })
+}
+
+test('a label has to show, on one line, in the room there is', () => {
+  for (const good of ['Look', 'x'.repeat(20), '修'.repeat(10), 'Réviser', '✔️ OK', '{number}']) expect(labelProblem(good)).toBeNull()
+  for (const hidden of ['a\nb', 'a\tb', 'a\u200bb', 'a\u202eb', 'a\u00adb', '\u3164', '\u2800']) expect(labelProblem(hidden)).toMatch(/can't be shown/)
+  expect(labelProblem('\u0301')).toMatch(/nothing that shows/)
+  expect(labelProblem('修'.repeat(11))).toMatch(/22 characters wide/)
+})
+
+test('a prompt takes the one place for its numbers, and nothing that a terminal would misread', () => {
+  for (const good of ['{number}', 'Fix {number}\n\tthen {"a": 1}', `{number}${'x'.repeat(3992)}`]) expect(promptProblem('resolve', good)).toBeNull()
+  expect(promptProblem('autopilot', '--issues')).toMatch(/with \{numbers\}/)
+  for (const [kind, bad, why] of [
+    ['review', '{numbers}', /\{numbers\} can't be filled in: only \{number\}/],
+    ['autopilot', '{number} {numbers}', /\{number\} can't be filled in: only \{numbers\}/],
+    ['review', '{number} { number }', /\{ number \} can't/],
+    ['review', '--model x {number}', /start with a dash/],
+    ['review', '{number}\0', /control character/],
+    ['review', `{number}${'x'.repeat(3993)}`, /4001 characters, and 4000 fit/],
+  ] as const) expect(promptProblem(kind, bad)).toMatch(why)
+})
+
+test('a label or a prompt that cannot be saved stays in its field, and the button as it was', async ($, on) => {
+  const ui = await open($, world(on, { store: 'locked' }))
+  await ui.press({ key: 'settings' })
+  await save(ui, 'reviewLabel', 'Look')
+  expect(await says(ui, /^Couldn't save the setting: /)).toBeDefined()
+  expect(await says(ui, 'Not saved')).toBeDefined()
+  expect((await ui.find({ key: 'reviewLabel' }))?.props.value).toBe('Look')
+  // Said at the field alone, wherever the page is scrolled to.
+  expect(await ui.findAll({ type: 'Text', text: /^Couldn't save the setting: / })).toHaveLength(1)
+  await ui.input({ key: 'reviewLabel', text: 'Look!', kind: 'change' })
+  expect(await says(ui, /^Couldn't save the setting: /)).toBeUndefined()
+  await ui.press({ key: 'settings' })
+  expect((await ui.find({ key: 'review-12' }))?.props.label).toBe('Review')
+  await ui.unmount()
+})
+
+// The skill in its place could merge what the person's prompt says not to.
+for (const [what, store, why] of [
+  ['the settings cannot be read', 'locked', /^No session started for #12: couldn't read the settings: /],
+  ['the prompt kept cannot be used', { settings: { reviewPrompt: 'Only look at {url}' } }, /^No session started for #12: the prompt in the settings can't be used\. \{url\} can't/],
+] as const) {
+  test(`when ${what}, the skill is not started instead`, async ($, on) => {
+    const w = world(on, { store, desktop: DESKTOP })
+    const ui = await open($, w)
+    await ui.press({ key: 'review-12' })
+    expect(w.started).toEqual([])
+    expect(await says(ui, why)).toBeDefined()
+    await ui.unmount()
+  })
+}
+
+test('a kept label that cannot be shown leaves the button its own name', async ($, on) => {
+  const ui = await open($, world(on, { store: { settings: { reviewLabel: 'x'.repeat(99), resolveLabel: 5, autopilotLabel: 'Go' } } }))
+  expect((await ui.find({ key: 'review-12' }))?.props.label).toBe('Review')
+  await ui.press({ key: 'tab-issues' })
+  expect((await ui.find({ key: 'resolve-7' }))?.props.label).toBe('Resolve')
+  expect((await ui.find({ key: 'autopilot' }))?.props.label).toBe('Go')
+  await ui.unmount()
+})
+
+test('a start goes by the prompt another session saved since', async ($, on) => {
+  const w = world(on, { desktop: DESKTOP })
+  const ui = await open($, w)
+  w.kept.set('settings', PROMPTS)
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'resolve-7' })
+  expect(sentBy(w)).toEqual(['/my-fix 7'])
+  await ui.unmount()
+})
+
+test('auto-pilot mode says what its one session is told', async ($, on) => {
+  const w = world(on)
+  const ui = await open($, w)
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'autopilot' })
+  expect(await says(ui, /can merge without asking/)).toBeDefined()
+  await ui.press({ key: 'settings' })
+  await save(ui, 'autopilotPrompt', PROMPTS.autopilotPrompt)
+  await ui.press({ key: 'settings' })
+  expect(await says(ui, /can merge without asking/)).toBeUndefined()
+  expect(await says(ui, /gets your own prompt with all their numbers/)).toBeDefined()
+  await ui.unmount()
 })

@@ -79,11 +79,20 @@ export type Ask = {
   isBranchToGo: boolean
 }
 
+/** What a button hands to a new session. */
+export type Work = 'review' | 'resolve' | 'autopilot'
+
+/** What each of those buttons says, and the prompt it sends; empty for the panel's own. */
+export type ButtonField = `${Work}Label` | `${Work}Prompt`
+
 /** What the person chose in the settings view, kept across sessions. */
-export type Settings = {
+export type Settings = Record<ButtonField, string> & {
   /** What the panel does with a pull request's branch on GitHub once it's merged. */
   afterMerge: 'keep' | 'delete'
 }
+
+/** What is typed in a field of the settings and not saved, and why it couldn't be. */
+export type Draft = { text: string; why: string | null }
 
 export type Notice = { tone: Tone; text: string }
 
@@ -115,6 +124,7 @@ export type Order = 'newest' | 'oldest' | 'az' | 'za' | 'label' | 'status'
 export type View = {
   page: 'lists' | 'settings'
   settings: Settings
+  drafts: Partial<Record<ButtonField, Draft>>
   tab: 'prs' | 'issues'
   /** A folder named with /git-panel <folder>; null follows the session. */
   folder: string | null
