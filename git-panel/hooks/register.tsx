@@ -396,8 +396,8 @@ async function fetchListing($: $, folder: string | null): Promise<Listing> {
   ])
   if (!repo.ok) {
     // Nothing tells a GitLab from another host by its name alone.
-    const hint = home && knowsNoHost(repo.reason)
-      ? ` If ${home.place.host} is a GitLab, sign in to it: glab auth login --hostname ${home.place.host}` : ''
+    const hint = home && knowsNoHost(repo.reason) && !home.place.host.includes('github')
+      ? `${repo.reason.endsWith('.') ? '' : '.'} If ${home.place.host} is a GitLab, sign in to it: glab auth login --hostname ${home.place.host}` : ''
 
     return { ...base, error: `${repo.reason}${hint}` }
   }

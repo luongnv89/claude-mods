@@ -3049,6 +3049,7 @@ const confirm = async (ui: Ui, w: ReturnType<typeof world>, what: string) => {
   await w.clock.advance(1000)
   await ui.press({ key: `confirm-${what}` })
 }
+const SIGNED_OUT = 'To get started with GitHub CLI, please run:  gh auth login'
 const HOSTED = ['api', '--hostname', 'git.acme.test']
 
 for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
@@ -3143,7 +3144,7 @@ for (const [name, gh, isLab] of [
   ['gh can list it', undefined, false],
   ['gh fails for another reason', { exitCode: 1, stderr: 'HTTP 503' }, false],
   ['gh knows none of its hosts', { exitCode: 1, stderr: 'none of the git remotes point to a known GitHub host' }, true],
-  ['gh is signed in nowhere', { exitCode: 4, stderr: 'To get started with GitHub CLI, please run:  gh auth login' }, true],
+  ['gh is signed in nowhere', { exitCode: 4, stderr: SIGNED_OUT }, true],
 ] as const) {
   test(`an origin on GitLab beside a remote that may be on a GitHub is ${isLab ? "GitLab's" : 'left to gh'} when ${name}`, async ($, on) => {
     const w = world(on, {
@@ -3173,6 +3174,18 @@ for (const [name, glab, url, says] of [
     const ui = await open($, w)
     expect(await ui.find({ type: 'Text', text: says })).toBeDefined()
     expect(labCalls(w)).toEqual([])
+    await ui.unmount()
+  })
+}
+
+for (const [host, says] of [
+  ['code.acme.test', `${SIGNED_OUT}. If code.acme.test is a GitLab, sign in to it: glab auth login --hostname code.acme.test`],
+  ['github.acme.com', SIGNED_OUT], ['github-work', SIGNED_OUT],
+] as const) {
+  test(`with gh signed in nowhere, ${host} is told of glab only when it may be a GitLab`, async ($, on) => {
+    const w = world(on, { remotes: () => remote(`git@${host}:acme/app.git`), gh: () => ({ exitCode: 4, stderr: SIGNED_OUT }) })
+    const ui = await open($, w)
+    expect(await ui.find({ type: 'Text', text: says })).toBeDefined()
     await ui.unmount()
   })
 }
