@@ -1,5 +1,5 @@
 // Pure half of starting a skill in a session of its own: what is asked, and how.
-import type { Autopilot, Listing, Repo, Work } from '../types'
+import type { Autopilot, Listing, Profile, Repo, Work } from '../types'
 
 /** `slot` is where a prompt of the person's own takes the number, or the numbers. */
 export const WORK = {
@@ -21,11 +21,15 @@ export type Job = Way & {
   numbers: number[]
   repo: Repo
   root: string
+  /** What the session starts with; left out, it's as if the panel had no profiles. */
+  profile?: Profile
 }
 
 /** The desktop app's own tool. A terminal session has no such tool. */
 export const START_TOOL = 'mcp__ccd_session__start_session'
 export const DISMISS_TOOL = 'mcp__ccd_session__dismiss_task'
+/** Only reads: it says which model and thinking level a session has. */
+export const SESSION_TOOL = 'mcp__ccd_session_mgmt__get_session'
 
 /** The app takes no longer name; a number is never cut to fit. */
 const NAME_MAX = 24
@@ -66,6 +70,70 @@ export function afterRefresh(autopilot: Autopilot | null, list: Listing): Autopi
   return list.issuesError === null ? { ...autopilot, checked: checkedIn(list, autopilot) } : autopilot
 }
 
+/** A model and a thinking level in words, such as `model-a with high thinking`. */
+export const inWords = ({ model, effort }: Pick<Profile, 'model' | 'effort'>) => {
+  const level = EFFORT_WORDS[effort] ?? effort
+
+  return [model, level && `${level} thinking`].filter(Boolean).join(' with ')
+}
+const EFFORT_WORDS: Record<string, string> = { xhigh: 'extra high' }
+
+/** What the app says a session runs on; each is empty when it doesn't tell. */
+export function parseRunning(text: string): Pick<Profile, 'model' | 'effort'> {
+  try {
+    const { model, effort } = JSON.parse(text)
+
+    return {
+      model: typeof model === 'string' && /^[\w.:/@[\]-]{1,200}$/.test(model) ? model : '',
+      effort: typeof effort === 'string' && /^[a-z]{1,20}$/.test(effort) ? effort : '',
+    }
+  } catch {
+    return { model: '', effort: '' }
+  }
+}
+
+/** A model's name in its parts, and what it has in brackets at the end. */
+const partsOf = (model: string) => {
+  const [, base = '', extra = ''] = /^(.*?)(\[[^\]]*\])?$/.exec(model.toLowerCase()) ?? []
+
+  return { parts: base.split(/[-_.:/@]+/).filter(Boolean), extra }
+}
+
+/** Whether one name is in the other, which may then only add to it: a maker, a date, but not a further version. */
+function isWithin(short: string[], long: string[]): boolean {
+  const at = long.findIndex((_, i) => short.length > 0 && short.every((part, j) => long[i + j] === part))
+  const isVersion = (part = '') => /^\d{1,3}$/.test(part)
+
+  return at >= 0 && !(isVersion(short.at(-1)) && isVersion(long[at + short.length]))
+}
+
+/** Whether two names are the same model's, a short one such as `model-a` for `acme-model-a-2` included. */
+export function isSameModel(asked: string, running: string): 'yes' | 'no' | 'unsure' {
+  const [a, b] = [partsOf(asked), partsOf(running)]
+  if (!isWithin(a.parts, b.parts) && !isWithin(b.parts, a.parts)) return 'no'
+
+  return a.extra === b.extra ? 'yes' : 'unsure'
+}
+
+/** What became of a profile, by what the app says the session runs on. */
+export function appliedOf(profile: Profile, running: Pick<Profile, 'model' | 'effort'>): { isApplied: boolean; text: string } {
+  const model = !profile.model ? 'yes' : running.model ? isSameModel(profile.model, running.model) : 'unsure'
+  const effort = !profile.effort || running.effort === profile.effort ? 'yes' : running.effort ? 'no' : 'unsure'
+  // Always by its full name, since a short one can stand for several.
+  const runs = inWords(running)
+  const has = runs && `the app says the session has ${runs}`
+  if (model === 'yes' && effort === 'yes') return { isApplied: true, text: `Profile "${profile.name}"${runs && `: ${runs}`}.` }
+  if (model === 'no' || effort === 'no') {
+    // No more than that: a name can also stand for a model that it shares no word with.
+    return { isApplied: false, text: `Profile "${profile.name}" asks for ${inWords(profile)}, but ${has}.` }
+  }
+
+  return {
+    isApplied: false,
+    text: `Profile "${profile.name}" asks for ${inWords(profile)}, ${has ? `and ${has}: the panel can't tell whether that's all of it` : "but the panel can't tell whether the app applied that"}.`,
+  }
+}
+
 /**
  * `cwd` is named only for a folder that isn't the session's own. In its own, a
  * request to share the folder is refused to a session set up to move to a
@@ -82,6 +150,8 @@ export const desktopRequest = (job: Job, isInPlace: boolean, cwd: string | undef
   background:
     `The person pressed ${WORK[job.kind].verb} on ${refsOf(job.numbers)} in the Git Panel of another session. ` +
     `This session is for ${job.kind === 'autopilot' ? 'those' : 'that one'} ${WORK[job.kind].what}: follow ${'template' in job ? 'the prompt, which is their own,' : "the skill's steps"} and the repo's own settings.`,
+  ...(job.profile?.model ? { model: job.profile.model } : {}),
+  ...(job.profile?.effort ? { effort: job.profile.effort } : {}),
   ...(isInPlace && cwd === undefined ? {} : { use_worktree: !isInPlace }),
   ...(cwd === undefined ? {} : { cwd }),
 }) as const
@@ -110,6 +180,8 @@ const STAY = JSON.stringify({ worktree: { bgIsolation: 'none' } })
 // `now` keeps a second run on the same number out of the first one's worktree.
 export const backgroundArgs = (job: Job, isInPlace: boolean, now: number) => [
   'claude', '--bg', '--name', nameOf(job),
+  ...(job.profile?.model ? ['--model', job.profile.model] : []),
+  ...(job.profile?.effort ? ['--effort', job.profile.effort] : []),
   ...(isInPlace ? ['--settings', STAY] : ['--worktree', `${nameOf(job)}-${now.toString(36)}`]),
   promptOf(job),
 ]
