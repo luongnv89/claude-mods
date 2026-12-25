@@ -353,10 +353,10 @@ async function isNoGitHub($: $, root: string): Promise<boolean> {
 }
 
 async function fetchGitLab($: $, place: Place, base: Listing): Promise<Listing> {
-  const [project, mrs, issues] = await Promise.all(
-    [projectArgs(place), mrArgs(place), gitLabIssueArgs(place)].map(args => glab($, place, args, base.root)),
-  )
-  if (!project?.ok) return { ...base, error: `Can't read ${place.project} on ${place.host}: ${project?.reason}` }
+  // Alone first: it renews a sign-in that has run out, which calls at the same time would each try, and only one can.
+  const project = await glab($, place, projectArgs(place), base.root)
+  if (!project.ok) return { ...base, error: `Can't read ${place.project} on ${place.host}: ${project.reason}` }
+  const [mrs, issues] = await Promise.all([mrArgs(place), gitLabIssueArgs(place)].map(args => glab($, place, args, base.root)))
 
   return {
     ...base,
@@ -396,7 +396,7 @@ async function fetchListing($: $, folder: string | null): Promise<Listing> {
   ])
   if (!repo.ok) {
     // Nothing tells a GitLab from another host by its name alone.
-    const hint = home && knowsNoHost(repo.reason) && !home.place.host.includes('github')
+    const hint = home && (knowsNoHost(repo.reason) || repo.reason === NO_GH) && !home.place.host.includes('github')
       ? `${repo.reason.endsWith('.') ? '' : '.'} If ${home.place.host} is a GitLab, sign in to it: glab auth login --hostname ${home.place.host}` : ''
 
     return { ...base, error: `${repo.reason}${hint}` }
@@ -571,6 +571,8 @@ async function deleteBranch($: $, { root, prs }: Listing, repo: Repo, merged: Br
   if (!tip.ok) return tip.reason.includes('HTTP 404') ? gone : failed(tip.reason)
   // Something pushed since the merge would be lost with it.
   if (!head || forge.parseTip(tip.stdout) !== head) return kept("it's no longer at the commit that merged")
+  const lock = forge.lockOf(tip.stdout)
+  if (lock) return kept(lock)
   const ran = await askForge($, repo, forge.deleteBranch(repo, merged.ref), root)
   if (ran.ok) return { tone: 'good', text: `${done} and deleted its branch.`, isGone: true }
 

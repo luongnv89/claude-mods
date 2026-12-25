@@ -240,6 +240,19 @@ function parseTip(json: string): string {
   }
 }
 
+/** Why GitLab's own word on a branch keeps it: it lets a maintainer delete a protected one through its API. */
+function lockOf(json: string): string | null {
+  try {
+    const { protected: isProtected } = JSON.parse(json) as { protected?: unknown }
+    if (isProtected === false) return null
+    if (isProtected === true) return "it's protected"
+  } catch {
+    // It didn't say, then.
+  }
+
+  return "GitLab didn't say whether it's protected"
+}
+
 /** What the panel asks of the place a repo is on, once it's listed. */
 export type Forge = {
   /** Refused there if the branch moved since the list was read; null when it can't be asked for. */
@@ -251,6 +264,8 @@ export type Forge = {
   parseUsers: (json: string) => Branch[] | null
   tip: (repo: Repo, ref: string) => string[]
   parseTip: (text: string) => string
+  /** Why the branch must stay, by the same answer; null when nothing there says so. */
+  lockOf: (text: string) => string | null
   deleteBranch: (repo: Repo, ref: string) => string[]
   /** In the reason of a refused delete, when there was nothing left to delete. */
   gone: string
@@ -261,6 +276,8 @@ const GITHUB: Forge = {
   merge: (repo, number, head) => repo.method && mergeArgs(repo, repo.method, number, head),
   sent: prStateArgs, parseSent, users: usersArgs, parseUsers,
   tip: tipArgs, parseTip: text => text.trim(),
+  // GitHub itself refuses to delete a protected branch.
+  lockOf: () => null,
   deleteBranch: deleteBranchArgs, gone: 'Reference does not exist',
   close: closeArgs,
 }
@@ -278,7 +295,7 @@ const GITLAB: Forge = {
     api(placeIn(repo), `/merge_requests?${LISTED}&${side === 'base' ? 'target' : 'source'}_branch=${encodeURIComponent(ref)}`),
   parseUsers: parseMrUsers,
   tip: (repo, ref) => api(placeIn(repo), branchPath(ref)),
-  parseTip,
+  parseTip, lockOf,
   deleteBranch: (repo, ref) => api(placeIn(repo), branchPath(ref), '--method', 'DELETE'),
   gone: 'HTTP 404',
   close: (repo, number) => api(placeIn(repo), `/issues/${number}`, '--method', 'PUT', '--raw-field', 'state_event=close'),

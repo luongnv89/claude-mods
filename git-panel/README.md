@@ -201,7 +201,7 @@ When no session can be started, the panel says why and nothing runs. In a folder
 For a repo on gitlab.com or on a GitLab of your own, the panel lists its open merge requests (`!12`) and issues (`#7`), and **Merge** and **Close** ask first as on GitHub. Search, sort, the label and opened filters, and the settings for a branch and your checkout after a merge work the same. What differs:
 
 - **Merge** goes by the project's and the merge request's own settings for the method and squashing. GitLab refuses it if the branch changed since the list was read, and the panel sends none when GitLab didn't say which commit it listed.
-- **Whether GitLab deletes the branch** itself is told of each merge request, and the question says so. With **Delete the branch**, the panel still looks after the merge and deletes the branch if it's there.
+- **Whether GitLab deletes the branch** itself is told of each merge request, and the question says so. With **Delete the branch**, the panel still looks after the merge and deletes the branch if it's there. It keeps a branch that is protected on GitLab, or that GitLab doesn't say is unprotected.
 - **A merge request's state** is the one thing GitLab says stands in the way of its merge: ready, checks running, needs review, conflicts, changes requested, pipeline must pass, open threads, needs rebase, blocked, draft, or not checked yet. The status filter and sort use those.
 - **Review**, **Resolve** and **Auto-pilot** aren't there, with your own prompts neither: the IDD skills work with GitHub only.
 - **The PR filter** of the issues isn't there: GitLab's list doesn't say which merge requests close an issue.
@@ -211,7 +211,7 @@ For a repo on gitlab.com or on a GitLab of your own, the panel lists its open me
 
 A repo with any remote on github.com is GitHub's, and `glab` isn't run for it. Otherwise the panel goes by the address of `origin`, or of the first remote when there is no `origin`. It's GitLab's if `glab` is signed in to that host. The rest is left to `gh`, as for GitHub Enterprise. When another remote may be on a GitHub too, `gh` is asked first, and what it can list stays GitHub's.
 
-The panel sends nothing to a host that `glab` has no sign-in for. It reads that from `glab`'s own settings, without a request, again before each call. When `glab` is missing or has no sign-in, a host with `gitlab` in its name gets a message that says so. For any other host the panel can't know that it's a GitLab until you sign in to it with `glab auth login --hostname <host>`.
+The panel sends nothing to a host that `glab` has no sign-in for. When a GitLab you're signed in to redirects a request to another host, `glab` follows it there, and the panel can't stop that. The panel reads whether there is a sign-in from `glab`'s own settings, without a request, again before each call. When `glab` is missing or has no sign-in, a host with `gitlab` in its name gets a message that says so. For any other host the panel can't know that it's a GitLab until you sign in to it with `glab auth login --hostname <host>`.
 
 It runs `glab` with its usage reports and update checks off, since those go to hosts by themselves.
 

@@ -82,7 +82,7 @@ const lab = (args: string[]): string => {
     return of(all.filter(one => !side || (side === 'source' ? one.source_branch : one.target_branch) === ref))
   }
 
-  return path.startsWith('/issues') ? of([labIssue(7)]) : path.startsWith('/repository/branches/') ? of({ commit: { id: SHA } }) : ''
+  return path.startsWith('/issues') ? of([labIssue(7)]) : path.startsWith('/repository/branches/') ? of({ commit: { id: SHA }, protected: false }) : ''
 }
 
 type Answer = { text: string; isError?: true } | { deny: string }
@@ -97,7 +97,7 @@ type World = {
   /** No gh anywhere. */
   hasNoGh?: boolean
   /** What glab answers; where it's found, and the hosts it's signed in to. Left out, it isn't installed. */
-  glab?: { path?: string; signedIn: string[]; api?: (args: string[]) => Ran | undefined }
+  glab?: { path?: string; signedIn: string[]; api?: (args: string[]) => Ran | undefined | Promise<Ran> }
   /** What the desktop app's start tool answers; left out, there is no such tool. */
   desktop?: Answer | ((name: unknown, call: Record<string, unknown>) => Answer | Promise<Answer>)
   /** What the app's tool says of a session it started; left out, there is no such tool. */
@@ -237,7 +237,7 @@ function world(on: On, w: World = {}) {
       const args = argv.slice(1)
       glabs.push({ args, env: { ...e.init?.env } })
       if (args[0] === '--version') return answer('glab 1.132.0')
-      const own = w.glab.api?.(args)
+      const own = await w.glab.api?.(args)
       if (own) return answer(own.stdout ?? '', own.exitCode ?? 0, own.stderr ?? '', own.isStdoutTruncated)
       if (args[0] === 'config') return answer(w.glab.signedIn.includes(args[4] ?? '') ? 'true\n' : '')
 
@@ -3040,7 +3040,7 @@ test("a model's short name stands for its full one, and the full one is what is 
 const ON_LAB = {
   remotes: () => remote('ssh://git@git.acme.test:2222/acme/tools/app.git'), glab: { signedIn: ['git.acme.test'] },
 } satisfies World
-const onLab = (api: (args: string[]) => Ran | undefined, more: World = {}): World => ({ ...ON_LAB, ...more, glab: { ...ON_LAB.glab, api } })
+const onLab = (api: (args: string[]) => Ran | undefined | Promise<Ran>, more: World = {}): World => ({ ...ON_LAB, ...more, glab: { ...ON_LAB.glab, api } })
 /** What was asked of GitLab, not of glab's own settings. */
 const labCalls = (w: ReturnType<typeof world>) => w.glabs.map(({ args }) => args).filter(args => args[0] === 'api')
 const labWrites = (w: ReturnType<typeof world>) => labCalls(w).filter(isWrite)
@@ -3050,6 +3050,7 @@ const confirm = async (ui: Ui, w: ReturnType<typeof world>, what: string) => {
   await ui.press({ key: `confirm-${what}` })
 }
 const SIGNED_OUT = 'To get started with GitHub CLI, please run:  gh auth login'
+const NO_GH = 'GitHub CLI (gh) not found. Install it from https://cli.github.com'
 const HOSTED = ['api', '--hostname', 'git.acme.test']
 
 for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
@@ -3190,6 +3191,39 @@ for (const [host, says] of [
   })
 }
 
+for (const [host, says] of [
+  ['code.acme.test', `${NO_GH}. If code.acme.test is a GitLab, sign in to it: glab auth login --hostname code.acme.test`],
+  ['github.acme.com', NO_GH],
+] as const) {
+  for (const [name, glab] of [['no glab', undefined], ['glab not signed in', { signedIn: [] }]] as const) {
+    test(`with no gh and ${name}, ${host} is told of glab only when it may be a GitLab`, async ($, on) => {
+      const w = world(on, { hasNoGh: true, remotes: () => remote(`git@${host}:acme/app.git`), glab: glab as World['glab'] })
+      const ui = await open($, w)
+      expect(await ui.find({ type: 'Text', text: says })).toBeDefined()
+      await ui.unmount()
+    })
+  }
+}
+
+// Calls at the same time would each spend the one token that renews a sign-in.
+for (const [name, ran, lists] of [
+  ['are asked for once the project has answered', undefined, 2],
+  ["aren't asked for when the project can't be read", { exitCode: 1, stderr: 'glab: 404 Project Not Found (HTTP 404)' }, 0],
+] as const) {
+  test(`GitLab's lists ${name}`, async ($, on) => {
+    let answer = () => {}
+    const w = world(on, onLab(args => args[0] !== 'api' || endpointOf(args).includes('?') ? undefined
+      : new Promise<Ran>(resolve => { answer = () => resolve(ran ?? { stdout: lab(args) }) })))
+    const ui = await open($, w)
+    expect(labCalls(w).map(endpointOf)).toEqual(['projects/acme%2Ftools%2Fapp'])
+    answer()
+    await w.clock.settle()
+    expect(labCalls(w).length).toBe(1 + lists)
+    expect(await ui.find({ type: 'Text', text: ran ? /Can't read acme\/tools\/app on git.acme.test: 404/ : /!12 MR 12/ })).toBeDefined()
+    await ui.unmount()
+  })
+}
+
 test('a sign-out since the list was read stops the merge before anything is sent', async ($, on) => {
   const signedIn = ['git.acme.test']
   const w = world(on, { ...ON_LAB, glab: { signedIn } })
@@ -3256,8 +3290,12 @@ test('on GitLab, the panel deletes the branch once the merge request is merged, 
 for (const [name, answer, says] of [
   ['another merge request uses it', (path: string) => path.includes('target_branch=b12') ? { stdout: JSON.stringify([mr(14, { target_branch: 'b12' })]) } : undefined,
     'Its branch is kept: !14 uses it too.'],
-  ['something was pushed since', (path: string) => path === BRANCH ? { stdout: JSON.stringify({ commit: { id: 'f'.repeat(40) } }) } : undefined,
+  ['something was pushed since', (path: string) => path === BRANCH ? { stdout: JSON.stringify({ commit: { id: 'f'.repeat(40) }, protected: false }) } : undefined,
     "Its branch is kept: it's no longer at the commit that merged."],
+  ['it is protected', (path: string) => path === BRANCH ? { stdout: JSON.stringify({ commit: { id: SHA }, protected: true }) } : undefined,
+    "Its branch is kept: it's protected."],
+  ["GitLab doesn't say whether it's protected", (path: string) => path === BRANCH ? { stdout: JSON.stringify({ commit: { id: SHA } }) } : undefined,
+    "Its branch is kept: GitLab didn't say whether it's protected."],
   ["GitLab doesn't tell of its users", (path: string) => path.includes('source_branch=') ? { exitCode: 1, stderr: 'glab: 500 (HTTP 500)' } : undefined,
     "Its branch is kept: couldn't tell whether another open merge request uses it (500 (HTTP 500))."],
   ['it is gone already', (path: string) => path === BRANCH ? { exitCode: 1, stderr: 'glab: 404 Branch Not Found (HTTP 404)' } : undefined,
