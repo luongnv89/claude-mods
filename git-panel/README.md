@@ -4,7 +4,7 @@ The open pull requests and issues of the repo you're in, in a panel beside your 
 
 ```text
 acme/app                             [ Refresh ]
-● GitHub operational
+● GitHub operational                [ Settings ]
 
 [ Pull requests 3 ] [ Issues 8 ]
 
@@ -39,7 +39,7 @@ The panel opens when a session starts, on the list you chose last in any session
 | `/git-panel <folder>` | Shows the repo in another folder |
 | `/git-panel .` | Goes back to the session's own folder |
 
-While the panel has the keyboard, `1` and `2` switch tabs, `r` refreshes, and on the issues `p` turns Auto-pilot on or off and `s` starts it. The lists hold up to 50 pull requests and 50 issues. They refresh every 2 minutes, after each turn, and when you press **Refresh**.
+While the panel has the keyboard, `1` and `2` switch tabs, `r` refreshes, `,` opens and closes the settings, and on the issues `p` turns Auto-pilot on or off and `s` starts it. The lists hold up to 50 pull requests and 50 issues. They refresh every 2 minutes, after each turn, and when you press **Refresh**.
 
 **Search**, above each list, narrows it as you type to the rows whose title has every word, in any order and in capitals or not. Part of a word is enough. The panel says how many rows match, and **Clear** brings them all back, turning off the filters below too. Each list keeps its own search and filters until you clear them or the panel shows another repo. Only the rows listed are searched and filtered, so at most the 50 most recent. While you type in the field, the keys above are text in it.
 
@@ -93,11 +93,26 @@ Each pull request says where it stands, in words and with a mark:
 
 Each issue shows its labels, with a dot in the color they have on GitHub. `+2` means that two more didn't fit.
 
-- **Merge** asks first and merges on the second press. It uses squash if the repo allows it, else a merge commit, else rebase. GitHub refuses the merge if the branch changed since the list was read. The panel never deletes the branch; the repo's own GitHub setting still applies. Once GitHub accepts the merge, the panel says that it merged, that it's waiting for its checks or the merge queue, or, when its state can't be read, only that the merge was sent. Then it refreshes the list.
+- **Merge** asks first and merges on the second press. It uses squash if the repo allows it, else a merge commit, else rebase. GitHub refuses the merge if the branch changed since the list was read. It says first whether the branch will go: the panel keeps it unless you [choose otherwise](#settings), and the repo's own GitHub setting still applies. Once GitHub accepts the merge, the panel says that it merged, that it's waiting for its checks or the merge queue, or, when its state can't be read, only that the merge was sent. Then it refreshes the list.
 - **Close** asks first too, then closes the issue without resolving it.
 - **Review** and **Resolve** each start the IDD skill in a new session, and put no prompt in the current chat. These skills can commit, push and open pull requests, and a review can merge when the repo's `.idd.yml` says so.
 
 Titles and descriptions are never put in the prompt, since anyone can write those: Claude is told only the numbers and the repo's name.
+
+### Settings
+
+**Settings**, under the repo's name, takes the place of the lists until you close it. What you choose is kept for all sessions.
+
+**After a merge** says what becomes of a pull request's branch:
+
+- **Keep the branch**, the usual: the panel leaves it on GitHub.
+- **Delete the branch**: the panel deletes it on GitHub, once GitHub says that the pull request is merged. Your local branches and checkout stay as they are.
+
+With either one, a repo whose own GitHub setting deletes merged branches still does that; the panel then leaves it to GitHub.
+
+The panel never deletes a fork's branch, the default branch, the branch merged into, or one that another open pull request of the repo uses, to merge from or into. It asks GitHub for those again after the merge, so the ones not listed count too. It also keeps the branch when GitHub doesn't say enough to rule those out, or when something was pushed to it since the merge. A merge that waits for its checks or the merge queue keeps its branch too: the panel doesn't follow it further.
+
+After the merge, the panel says whether the branch was deleted, or why not. If the delete fails, the pull request is merged all the same. A setting that can't be saved isn't changed, and the panel says so.
 
 ### Auto-pilot
 

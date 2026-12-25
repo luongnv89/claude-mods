@@ -1,5 +1,5 @@
 // Pure half of the mod: gh's arguments, and gh's JSON turned into rows.
-import type { Issue, Label, MergeMethod, PullRequest, Repo, Service, Tone } from '../types'
+import type { Branch, Issue, Label, MergeMethod, PullRequest, Repo, Service, Tone } from '../types'
 
 export const LIMIT = 50
 // A body can be 64 kB, and $.process.run keeps 4 MiB of what gh writes: enough of
@@ -8,11 +8,11 @@ const CUT_BODIES = 'map(.body = (.body // "")[0:8000])'
 
 export const REPO_ARGS = [
   'repo', 'view', '--json',
-  'nameWithOwner,url,squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed,deleteBranchOnMerge',
+  'nameWithOwner,url,squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed,deleteBranchOnMerge,defaultBranchRef',
 ]
 export const PR_ARGS = [
   'pr', 'list', '--limit', String(LIMIT), '--json',
-  'number,title,body,url,author,labels,isDraft,headRefName,headRefOid,createdAt,updatedAt,reviewDecision,statusCheckRollup,mergeable',
+  'number,title,body,url,author,labels,isDraft,headRefName,headRefOid,baseRefName,isCrossRepository,createdAt,updatedAt,reviewDecision,statusCheckRollup,mergeable',
   '--jq', CUT_BODIES,
 ]
 // Asked for apart from the rest: a gh that doesn't know the field refuses the whole call.
@@ -31,11 +31,41 @@ export const mergeArgs = (repo: Repo, method: MergeMethod, number: number, head:
   'pr', 'merge', String(number), ...repoFlag(repo), `--${method}`, '--match-head-commit', head,
 ]
 export const prStateArgs = (repo: Repo, number: number) => [
-  'pr', 'view', String(number), ...repoFlag(repo), '--json', 'state',
+  'pr', 'view', String(number), ...repoFlag(repo), '--json', 'state,headRefName,baseRefName,isCrossRepository',
+]
+/** The open pull requests into a branch, or from one of its name, forks' too. The name is anyone's text: `=` keeps it a value. */
+export const usersArgs = (repo: Repo, side: 'base' | 'head', ref: string) => [
+  'pr', 'list', ...repoFlag(repo), '--state', 'open', '--limit', String(LIMIT), `--${side}=${ref}`,
+  '--json', 'number,headRefName,baseRefName,isCrossRepository',
 ]
 export const closeArgs = (repo: Repo, number: number) => [
   'issue', 'close', String(number), ...repoFlag(repo),
 ]
+
+/** A branch of the repo itself, by GitHub's API. Its name is anyone's text, so each part is encoded. */
+const refArgs = (repo: Repo, collection: 'ref' | 'refs', ref: string) => [
+  '--hostname', repo.url.replace(/^https?:\/\//, '').split('/')[0] ?? '',
+  `repos/${repo.name}/git/${collection}/heads/${ref.split('/').map(encodeURIComponent).join('/')}`,
+]
+export const tipArgs = (repo: Repo, ref: string) => ['api', ...refArgs(repo, 'ref', ref), '--jq', '.object.sha']
+// Not `gh pr merge --delete-branch`: that changes the local checkout too, and doesn't wait to know of the merge.
+export const deleteBranchArgs = (repo: Repo, ref: string) => ['api', '-X', 'DELETE', ...refArgs(repo, 'refs', ref)]
+
+// Git's own rules, as far as they matter in an address: no `..`, no part that is empty or starts with a dot.
+const isBranchName = (ref: string) =>
+  !/[\x00-\x20\x7f~^:?*[\\\p{Cs}]|\.\.|@\{/u.test(ref) && ref.split('/').every(part => part && !part.startsWith('.'))
+
+/** Why the panel must not delete a pull request's branch; null when it may. What GitHub didn't tell keeps it. */
+export function keptBecause(repo: Repo, prs: Branch[], { number, ref, base, isFork }: Branch): string | null {
+  if (isFork !== false) return isFork ? "it's in a fork" : "GitHub didn't say whether it's in a fork"
+  if (!ref || !base || !repo.defaultBranch) return "GitHub didn't say which branch is which"
+  if (ref === repo.defaultBranch) return "it's the default branch"
+  if (ref === base) return "it's the branch merged into"
+  if (!isBranchName(ref)) return "its name isn't one git takes"
+  const user = prs.find(pr => pr.number !== number && (pr.base === ref || (pr.ref === ref && !pr.isFork)))
+
+  return user ? `#${user.number} uses it too` : null
+}
 
 type Check = { status?: string; conclusion?: string; state?: string }
 type RawRepo = {
@@ -45,6 +75,7 @@ type RawRepo = {
   mergeCommitAllowed?: boolean
   rebaseMergeAllowed?: boolean
   deleteBranchOnMerge?: boolean
+  defaultBranchRef?: { name?: string } | null
 }
 type RawItem = {
   number: number
@@ -56,9 +87,9 @@ type RawItem = {
   createdAt?: string
   updatedAt?: string
 }
-type RawPr = RawItem & {
+type RawBranch = { headRefName?: string; baseRefName?: string; isCrossRepository?: boolean }
+type RawPr = RawItem & RawBranch & {
   isDraft?: boolean
-  headRefName?: string
   headRefOid?: string
   reviewDecision?: string
   statusCheckRollup?: Check[] | null
@@ -166,7 +197,36 @@ export function parseRepo(json: string): Repo {
     : raw.rebaseMergeAllowed ? 'rebase'
     : null
 
-  return { name: raw.nameWithOwner, url: raw.url, method, deletesBranch: raw.deleteBranchOnMerge === true }
+  return {
+    name: raw.nameWithOwner, url: raw.url, method,
+    deletesBranch: raw.deleteBranchOnMerge === true, defaultBranch: raw.defaultBranchRef?.name || null,
+  }
+}
+
+const branchOf = (number: number, raw: RawBranch): Branch => ({
+  number, ref: raw.headRefName ?? '', base: raw.baseRefName ?? '', isFork: raw.isCrossRepository ?? null,
+})
+
+/** A pull request after its merge was sent; no state when gh's answer can't be read. */
+export function parseSent(json: string, number: number): Branch & { state?: string } {
+  try {
+    const raw = JSON.parse(json) as RawBranch & { state?: string }
+
+    return { ...branchOf(number, raw), state: raw.state }
+  } catch {
+    return branchOf(number, {})
+  }
+}
+
+/** What `usersArgs` asked for; null when gh's answer can't be read. */
+export function parseUsers(json: string): Branch[] | null {
+  try {
+    const users = (JSON.parse(json) as (RawBranch & { number: number })[]).map(raw => branchOf(raw.number, raw))
+
+    return users.every(user => user.number && user.ref && user.base) ? users : null
+  } catch {
+    return null
+  }
 }
 
 const labelOf = (raw: { name?: string; color?: string }): Label => ({
@@ -200,6 +260,7 @@ export function parseCloses(json: string): Map<number, string[]> {
 export const parsePrs = (json: string, closes: Map<number, string[]>): PullRequest[] =>
   (JSON.parse(json) as RawPr[]).map(raw => ({
     ...itemOf(raw),
+    ...branchOf(raw.number, raw),
     branch: clean(raw.headRefName),
     head: raw.headRefOid ?? '',
     ...stateOf(raw),
