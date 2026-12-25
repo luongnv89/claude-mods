@@ -76,6 +76,8 @@ type World = {
   status?: 'busy' | 'waiting'
   /** What earlier sessions kept, or a store that can be neither read nor written. */
   store?: Record<string, unknown> | 'locked'
+  /** Holds back what the store answers, while it gives a promise. */
+  slowStore?: () => Promise<void> | undefined
   /** What `git remote -v` prints in a folder; on github.com unless told otherwise. */
   remotes?: (cwd: string) => string | Promise<string>
   /** What githubstatus.com answers: an indicator, a whole answer, or nothing at all. */
@@ -107,7 +109,11 @@ function world(on: On, w: World = {}) {
   mock.env(on, { HOME: '/home/me' })
   // Played here rather than by `mock.store`, so that a test can look into it.
   const kept = new Map(Object.entries(w.store === 'locked' ? {} : (w.store ?? {})))
-  on('store.get', (_, e) => (w.store === 'locked' ? { deny: 'locked' } : { value: kept.get(e.key) }))
+  on('store.get', (_, e) => {
+    const answer = w.store === 'locked' ? { deny: 'locked' } : { value: kept.get(e.key) }
+
+    return w.slowStore?.()?.then(() => answer) ?? answer
+  })
   on('store.set', (_, e) => {
     if (w.store === 'locked') return { deny: 'locked' }
     kept.set(e.key, e.value)
@@ -401,7 +407,8 @@ for (const [how, desktop, reason] of [
     expect(await ui.find({ type: 'Text', text: reason })).toBeDefined()
     expect(w.background).toEqual([])
     expect(w.prompts).toEqual([])
-    // The folder it had claimed is free again, and so is the button.
+    // The folder it had claimed is free again, and so is the button, once a held key would have been let go.
+    await w.clock.advance(5000)
     await ui.press({ key: 'review-12' })
     expect(w.started.map(worktreeAsked)).toEqual(['left to the app', 'left to the app'])
     await ui.unmount()
@@ -834,6 +841,7 @@ test('when auto-pilot cannot start, the panel says why and the issues stay check
 
   expect(await ui.find({ type: 'Text', text: /^No session started for #7: not now$/ })).toBeDefined()
   expect((await ui.find({ key: 'check-7' }))?.text).toBe('☑ Checked')
+  await w.clock.advance(5000)
   await ui.press({ key: 'autopilot-start' })
   expect(w.started).toHaveLength(2)
 
@@ -947,6 +955,8 @@ test('issues checked in one repo are never sent to another, whenever the panel m
   // Start pressed at each step of the refresh that brings the other repo.
   for (let steps = 0; steps < 400; steps += 4) {
     name = 'app'
+    // Else each Start would only repeat the one before.
+    await w.clock.advance(5000)
     await ui.press({ key: 'refresh' })
     await ui.press({ key: 'autopilot' })
     await ui.press({ key: 'check-7' })
@@ -2873,10 +2883,15 @@ test('with more than one profile, a press asks which, the assigned one first, fo
   const settings = { profiles: [QUICK, DEEP], reviewProfile: 'd' }
   const w = world(on, { store: { settings }, desktop: DESKTOP, running: running('model-a', 'low') })
   const ui = await open($, w)
-  const offered = async () => (await ui.findAll({ type: 'Button' })).filter(one => String(one.key).startsWith('pick-')).map(one => one.props.label)
+  const offered = async () => (await ui.findAll({ type: 'Button' })).filter(one => String(one.key).startsWith('pick-')).map(one => one.text)
   await ui.press({ key: 'review-12' })
   expect(w.started).toEqual([])
   expect(await offered()).toEqual(['Deep', 'Quick', 'No profile'])
+  // By name, each says what it starts, and Cancel what it takes back.
+  const named = async (key: string) => (await ui.find({ key }))?.props.label
+  expect(await named('pick-review-12-d')).toBe('Review #12 with Deep')
+  expect(await named('pick-review-12-none')).toBe('Review #12 with no profile')
+  expect(await ui.find({ key: 'cancel-review-12' })).toMatchObject({ text: 'Cancel', props: { label: 'Cancel review of #12' } })
   // A double click is not a choice.
   await ui.press({ key: 'pick-review-12-d' })
   expect(w.started).toEqual([])
@@ -3063,6 +3078,7 @@ test('a question puts the keyboard on Cancel, never on Confirm, and Cancel puts 
   await ui.press({ key: 'merge-13' })
   expect(await marked(ui)).toEqual(['13'])
   expect(w.focused).toEqual(['cancel-13'])
+  expect(await ui.find({ key: 'cancel-13' })).toMatchObject({ text: 'Cancel', props: { label: 'Cancel merge of #13' } })
   // Enter, held down, then only takes the question back.
   await w.clock.advance(1000)
   await ui.press({ key: 'cancel-13' })
@@ -3083,6 +3099,247 @@ test('a second press too soon keeps the question and the row', async ($, on) => 
   expect(w.acts()).toEqual([])
   expect(await marked(ui)).toEqual(['12'])
   expect(w.focused).toEqual(['cancel-12'])
+  await ui.unmount()
+})
+
+for (const [how, answer, notice] of [
+  ['refused', { exitCode: 1, stderr: 'Head branch was modified' }, /^Can't merge #12/],
+  ['accepted but waiting', {}, /^Merge of #12 accepted/],
+] as const) {
+  test(`a merge that is ${how} selects its row again, so that another try is for the same one`, async ($, on) => {
+    const w = world(on, {
+      gh: args => (args[0] !== 'pr' ? undefined : args[1] === 'merge' ? answer : args[1] === 'view' ? { stdout: '{"state":"OPEN"}' } : undefined),
+    })
+    const ui = await open($, w)
+    for (let i = 0; i < 2; i++) {
+      if (!i) await hit(ui, 'j')
+      await hit(ui, 'm')
+      await w.clock.advance(1000)
+      await hit(ui, 'y')
+      expect(await says(ui, notice)).toBeDefined()
+      expect(await marked(ui)).toEqual(['12'])
+      expect(w.focused.slice(-2)).toEqual(['merge-13', 'merge-12'])
+    }
+    expect(w.acts().map(argv => argv[3])).toEqual(['12', '12'])
+    await ui.unmount()
+  })
+}
+
+test('a merge that the repo allows no method for selects its row again', async ($, on) => {
+  const none = { ...REPO, squashMergeAllowed: false, mergeCommitAllowed: false }
+  const w = world(on, { gh: args => (args[0] === 'repo' ? { stdout: JSON.stringify(none) } : undefined) })
+  const ui = await open($, w)
+  await hit(ui, 'j')
+  await hit(ui, 'm')
+  await w.clock.advance(1000)
+  await hit(ui, 'y')
+  expect(await says(ui, /^Can't merge #12: the repo allows no merge method\.$/)).toBeDefined()
+  expect(await marked(ui)).toEqual(['12'])
+  expect(w.focused.at(-1)).toBe('merge-12')
+  await ui.unmount()
+})
+
+test('a close that fails selects its row again, also the only one', async ($, on) => {
+  let numbers = [8, 7]
+  const w = world(on, {
+    gh: args => (args[0] === 'issue' && args[1] === 'close' ? { exitCode: 1, stderr: 'offline' } : listed(() => numbers)(args)),
+  })
+  const ui = await open($, w)
+  await hit(ui, '2')
+  for (const [number, meanwhile] of [['8', 'close-7'], ['7', 'tab-issues']] as const) {
+    await hit(ui, 'j')
+    await hit(ui, 'c')
+    await w.clock.advance(1000)
+    await hit(ui, 'y')
+    expect(await says(ui, new RegExp(`^Can't close #${number}: offline$`))).toBeDefined()
+    expect(await marked(ui)).toEqual([number])
+    expect(w.focused.slice(-2)).toEqual([meanwhile, `close-${number}`])
+    numbers = [7]
+    await hit(ui, 'r')
+  }
+  await ui.unmount()
+})
+
+/** Confirms the merge of #12, first of three, and holds back GitHub's refusal until `refuse`. */
+const slowMerge = async ($: Parameters<TestBody>[0], on: On, more: World = {}) => {
+  let answer = (_: Ran) => {}
+  const w = world(on, {
+    ...more,
+    gh: args => (args[0] !== 'pr' ? undefined
+      : args[1] === 'list' ? { stdout: prList([pr(12), pr(13), pr(14)], args) }
+      : args[1] === 'merge' ? new Promise<Ran>(resolve => { answer = resolve })
+      : args[1] === 'view' ? { stdout: '{"state":"OPEN"}' } : undefined),
+  })
+  const ui = await open($, w)
+  await hit(ui, 'j')
+  await hit(ui, 'm')
+  await w.clock.advance(1000)
+  const pressed = hit(ui, 'y')
+  while (!w.acts().length) await w.clock.settle()
+  const refuse = async () => {
+    answer({ exitCode: 1, stderr: 'no' })
+    await pressed
+    expect(await says(ui, /^Can't merge #12: no$/)).toBeDefined()
+  }
+
+  return { w, ui, refuse }
+}
+
+test('a refused merge leaves the selection where the person moved it since', async ($, on) => {
+  const { w, ui, refuse } = await slowMerge($, on)
+  expect(await marked(ui)).toEqual(['13'])
+  await hit(ui, 'j')
+  await refuse()
+  expect(await marked(ui)).toEqual(['14'])
+  expect(w.focused.at(-1)).toBe('merge-14')
+  await ui.unmount()
+})
+
+test('a refused merge takes the keyboard out of no field', async ($, on) => {
+  const { w, ui, refuse } = await slowMerge($, on)
+  await $.ui.focus({ component: 'Pane', requestId: 'git-panel', plugin: 'git-panel', element: 'search-prs', origin: { kind: 'person' } })
+  await refuse()
+  expect(w.focused.at(-1)).toBe('search-prs')
+  // A new try is for the same row all the same.
+  expect(await marked(ui)).toEqual(['12'])
+  await ui.unmount()
+})
+
+test('a refused merge selects its row again behind the other list, and leaves the keyboard there', async ($, on) => {
+  const { w, ui, refuse } = await slowMerge($, on)
+  await hit(ui, '2')
+  await refuse()
+  expect(w.focused.at(-1)).toBe('tab-issues')
+  await hit(ui, '1')
+  expect(await marked(ui)).toEqual(['12'])
+  await ui.unmount()
+})
+
+test('a refused merge leaves a question that was opened on the next row meanwhile', async ($, on) => {
+  const { w, ui, refuse } = await slowMerge($, on, { store: { settings: { profiles: [QUICK, DEEP] } }, desktop: DESKTOP })
+  await hit(ui, 'a')
+  await refuse()
+  expect(await marked(ui)).toEqual(['13'])
+  expect(w.focused.at(-1)).toBe('cancel-review-13')
+  expect(await ui.find({ key: 'cancel-review-13' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('going to a row whose own button is away puts the keyboard on Open, or on its Cancel', async ($, on) => {
+  const { w, ui, refuse } = await slowMerge($, on)
+  await hit(ui, 'k')
+  expect(await marked(ui)).toEqual(['12'])
+  expect(await ui.find({ key: 'merge-12' })).toBeUndefined()
+  expect(w.focused.at(-1)).toBe('open-12')
+  expect(await ui.find({ key: 'open-12' })).toBeDefined()
+  await refuse()
+  await hit(ui, 'k')
+  await hit(ui, 'm')
+  await hit(ui, 'k')
+  expect(w.focused.at(-1)).toBe('cancel-12')
+  await ui.unmount()
+})
+
+test('while auto-pilot starts, going to an issue puts the keyboard on Open', async ($, on) => {
+  let answer = (_: Answer) => {}
+  const w = world(on, { commands: SKILLS, desktop: () => new Promise<Answer>(resolve => { answer = resolve }) })
+  const ui = await open($, w)
+  for (const key of ['2', 'j', 'p', 'x']) await hit(ui, key)
+  const pressed = hit(ui, 's')
+  while (!w.started.length) await w.clock.settle()
+  await hit(ui, 'j')
+  expect(await ui.find({ key: 'check-7' })).toBeUndefined()
+  expect(w.focused.at(-1)).toBe('open-7')
+  expect(await ui.find({ key: 'open-7' })).toBeDefined()
+  answer(DESKTOP)
+  await pressed
+  await ui.unmount()
+})
+
+for (const [list, ask, number] of [['1', 'm', '12'], ['2', 'c', '7']] as const) {
+  test(`the question of ${ask} is not answered on the same number of another repo`, async ($, on) => {
+    let name = 'app'
+    const w = world(on, { gh: twoRepos(() => name) })
+    const ui = await open($, w)
+    const confirm = `confirm-${ask === 'm' ? 'merge' : 'close'}-${number}`
+    await hit(ui, list)
+    await hit(ui, 'j')
+    await hit(ui, ask)
+    // Read again, the same repo keeps it.
+    await w.clock.advance(120_000)
+    await w.clock.settle()
+    expect(await ui.find({ key: confirm })).toBeDefined()
+    name = 'other'
+    await w.clock.advance(120_000)
+    await w.clock.settle()
+    await hit(ui, 'j')
+    expect(await marked(ui)).toEqual([number])
+    expect(await ui.find({ key: confirm })).toBeUndefined()
+    expect(await hit(ui, 'y')).toBeUndefined()
+    expect(w.acts()).toEqual([])
+    await ui.unmount()
+  })
+}
+
+test('a repo that cannot be read takes the question with it', async ($, on) => {
+  let isDown = false
+  const w = world(on, { gh: args => (isDown && args[0] === 'repo' ? { exitCode: 1, stderr: 'offline' } : undefined) })
+  const ui = await open($, w)
+  await ui.press({ key: 'merge-12' })
+  for (isDown of [true, false]) {
+    await w.clock.advance(120_000)
+    await w.clock.settle()
+  }
+  expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+  expect(await ui.find({ key: 'confirm-merge-12' })).toBeUndefined()
+  await ui.unmount()
+})
+
+for (const [list, ask, number] of [['tab-prs', 'merge', 12], ['tab-issues', 'close', 7]] as const) {
+  test(`a yes to a ${ask} pressed as another repo comes in does nothing there`, async ($, on) => {
+    let name = 'app'
+    const w = world(on, { gh: twoRepos(() => name) })
+    const ui = await open($, w)
+    await ui.press({ key: list })
+    // Confirm pressed at each step of the refresh that brings the other repo.
+    for (let steps = 0; steps < 400; steps += 4) {
+      name = 'app'
+      await ui.press({ key: 'refresh' })
+      await ui.press({ key: `${ask}-${number}` })
+      await w.clock.advance(1000)
+      name = 'other'
+      const moved = $.command.run({
+        command: 'git-panel', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 },
+      })
+      for (let i = 0; i < steps; i++) await Promise.resolve()
+      await ui.press({ key: `confirm-${ask}-${number}` }).catch(() => {})
+      await moved
+      await w.clock.settle()
+    }
+    const sent = w.acts().map(argv => argv[5])
+    expect(sent.length).toBeGreaterThan(0)
+    expect(sent.filter(repo => repo !== 'github.com/acme/app')).toEqual([])
+    await ui.unmount()
+  })
+}
+
+test('a merge asked for as another repo comes in is not asked there', async ($, on) => {
+  let name = 'app'
+  let held: Promise<void> | undefined
+  let letGo = () => {}
+  const w = world(on, { store: { settings: { afterMerge: 'delete' } }, slowStore: () => held, gh: twoRepos(() => name) })
+  const ui = await open($, w)
+  held = new Promise(done => { letGo = done })
+  // It reads the settings before it asks.
+  const pressed = ui.press({ key: 'merge-12' })
+  name = 'other'
+  await w.clock.advance(120_000)
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Link', text: 'acme/other' })).toBeDefined()
+  letGo()
+  await pressed
+  expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+  expect(await ui.find({ key: 'confirm-merge-12' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -3161,6 +3418,7 @@ test('o and g open the pages with gh, and say the address when it cannot', async
   await hit(ui, '2')
   await hit(ui, 'j')
   await hit(ui, 'o')
+  expect(w.toasts).toEqual([])
   expect(opened()).toEqual([
     'repo view github.com/acme/app --web', 'pr view 12 -R github.com/acme/app --web', 'issue view 7 -R github.com/acme/app --web',
   ])
@@ -3170,24 +3428,30 @@ test('o and g open the pages with gh, and say the address when it cannot', async
   expect(await ui.find({ type: 'Text', text: "Can't open the page of #7: no browser. It's at https://github.com/acme/app/issues/7" })).toBeDefined()
   await hit(ui, 'g')
   expect(await ui.find({ type: 'Text', text: "Can't open the repo: no browser. It's at https://github.com/acme/app" })).toBeDefined()
+  // Over the chat too: the panel's own line may be scrolled away.
+  expect(w.toasts).toEqual([
+    "Can't open the page of #7: no browser. It's at https://github.com/acme/app/issues/7",
+    "Can't open the repo: no browser. It's at https://github.com/acme/app",
+  ])
   await ui.unmount()
 })
+
+/** Slower than any keyboard repeats, and each press comes after the one before is through. */
+const hold = async (w: ReturnType<typeof world>, ui: Ui, key: string) => {
+  for (let i = 0; i < 6; i++) {
+    await hit(ui, key)
+    await w.clock.advance(1500)
+  }
+}
 
 test('a key held down opens a page once and starts a session once', async ($, on) => {
   const w = world(on, { desktop: DESKTOP })
   const ui = await open($, w)
   await hit(ui, 'j')
-  // Slower than any keyboard repeats, and each press comes after the one before is through.
-  const hold = async (key: string) => {
-    for (let i = 0; i < 6; i++) {
-      await hit(ui, key)
-      await w.clock.advance(1500)
-    }
-  }
-  await hold('a')
+  await hold(w, ui, 'a')
   expect(w.started).toHaveLength(1)
-  await hold('o')
-  await hold('g')
+  await hold(w, ui, 'o')
+  await hold(w, ui, 'g')
   expect(w.ran.filter(argv => argv.includes('--web'))).toHaveLength(2)
   // Let go, each works again.
   await w.clock.advance(5000)
@@ -3197,6 +3461,49 @@ test('a key held down opens a page once and starts a session once', async ($, on
   expect(w.ran.filter(argv => argv.includes('--web'))).toHaveLength(3)
   await ui.unmount()
 })
+
+test('a key held down tries once to open a page that cannot be opened', async ($, on) => {
+  const w = world(on, { gh: args => (args.includes('--web') ? { exitCode: 1, stderr: 'no browser' } : undefined) })
+  const ui = await open($, w)
+  const tried = () => w.ran.filter(argv => argv.includes('--web')).length
+  await hit(ui, 'j')
+  await hold(w, ui, 'o')
+  expect([tried(), w.toasts.length]).toEqual([1, 1])
+  await hold(w, ui, 'g')
+  expect([tried(), w.toasts.length]).toEqual([2, 2])
+  await w.clock.advance(5000)
+  await hit(ui, 'o')
+  expect([tried(), w.toasts.length]).toEqual([3, 3])
+  await ui.unmount()
+})
+
+for (const [how, more, calls] of [
+  ['the app refuses', { desktop: { deny: 'not now' } }, 1],
+  ['the app takes only a card', { desktop: cardsOnly({ deny: REFUSAL }) }, 2],
+  ['claude names no session', { claude: { stdout: 'done\n' } }, 1],
+] as const) {
+  test(`a or s held down tries one start and no more where ${how}`, async ($, on) => {
+    const w = world(on, { ...more, commands: SKILLS })
+    const ui = await open($, w, 'desktop' in more ? 'desktop' : 'terminal')
+    // A second card also takes the first one away.
+    const tries = () => w.background.length + w.started.filter(one => 'initiation' in one).length
+    await hit(ui, 'j')
+    await hold(w, ui, 'a')
+    expect(tries()).toBe(calls)
+    await w.clock.advance(5000)
+    await hit(ui, 'a')
+    expect(tries()).toBe(2 * calls)
+
+    for (const key of ['2', 'j', 'p', 'x']) await hit(ui, key)
+    await hold(w, ui, 's')
+    expect(tries()).toBe(3 * calls)
+    // The checks stayed, to try again.
+    await w.clock.advance(5000)
+    expect(await hit(ui, 's')).toBe('autopilot-start')
+    expect(tries()).toBe(4 * calls)
+    await ui.unmount()
+  })
+}
 
 test('a page that is slow to open keeps no other from opening', async ($, on) => {
   const answers: (() => void)[] = []
@@ -3228,15 +3535,40 @@ test('a key that takes the rows or the question away puts the keyboard on its ow
   await ui.unmount()
 })
 
-test("a row's buttons are named with its number, and selecting it moves none of them", async ($, on) => {
+/** The innermost box around these buttons, which places them in their line. */
+const boxOf = async (ui: Ui, text: string) => (await ui.findAll({ type: 'Box' })).findLast(one => one.text === text)
+
+test('the lines of the header keep their width and place while the lists are read', async ($, on) => {
+  let answer = () => {}
+  let isSlow = false
+  const w = world(on, { gh: args => (isSlow && args[0] === 'repo' ? new Promise<Ran>(done => { answer = () => done({ stdout: JSON.stringify(REPO) }) }) : undefined) })
+  const ui = await open($, w)
+  const label = async () => String((await ui.find({ key: 'refresh' }))?.props.label)
+  const usual = await label()
+  isSlow = true
+  const pressed = ui.press({ key: 'refresh' })
+  await w.clock.settle()
+  expect(await label()).not.toBe(usual)
+  expect(await label()).toHaveLength(usual.length)
+  answer()
+  await pressed
+  // Wrapped, a group fills its line, so its buttons stay at the right.
+  for (const text of ['Open repoRefresh', 'KeysSettings']) {
+    expect((await boxOf(ui, text))?.props).toMatchObject({ flexGrow: 1, justifyContent: 'flex-end' })
+  }
+  await ui.unmount()
+})
+
+test("a row's buttons are named with its number, and Open comes before them at the right edge", async ($, on) => {
   const w = world(on)
   const ui = await open($, w)
   const inRow = async () => (await ui.findAll({ type: 'Button' })).filter(one => /-12$/.test(String(one.key))).map(one => [one.props.label, one.text])
   const usual = [['Review #12', 'Review'], ['Merge #12', 'Merge']]
   expect(await inRow()).toEqual(usual)
   await hit(ui, 'j')
-  // They're at the right edge: what comes before them leaves them there.
   expect(await inRow()).toEqual([['Open #12', 'Open'], ...usual])
+  // Where the line gets too long for them, they go to the next, still at the right.
+  expect((await boxOf(ui, 'OpenReviewMerge'))?.props).toMatchObject({ flexGrow: 1, justifyContent: 'flex-end' })
   await ui.unmount()
 })
 

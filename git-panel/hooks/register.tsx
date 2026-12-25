@@ -241,16 +241,36 @@ async function openSettings($: $) {
 const select = ($: $, repo: Repo, tab: View['tab'], number: number) =>
   update($, view, now => selecting(now, repo, tab, number))
 
-/** Selects a row, brings it into view and puts the keyboard on this button of it. */
-async function goTo($: $, repo: Repo, tab: View['tab'], number: number, button: string) {
-  await select($, repo, tab, number)
-  focusOn($, button)
+/** The button of a row that the keyboard lands on: one that is drawn now, and that Enter, held down, does no harm on. */
+function homeOf(now: View, repo: Repo, tab: View['tab'], number: number): string {
+  if (tab === 'issues' && now.autopilot?.repo === repo.url) {
+    return `${now.starting.includes(keyOf(repo, 'autopilot')) ? 'open' : 'check'}-${number}`
+  }
+  const kind = tab === 'prs' ? 'merge' : 'close'
+  if (isSame(now.ask, kind, number)) return `cancel-${number}`
+
+  return `${now.busy?.kind === kind && now.busy.number === number ? 'open' : kind}-${number}`
+}
+
+/** Brings the selected row into view and puts the keyboard on it. */
+async function landOn($: $, repo: Repo, tab: View['tab'], number: number) {
+  focusOn($, homeOf(await read($, view), repo, tab, number))
   void $.ui.scroll({ in: PANE, to: { key: `row-${number}` } }).catch(() => undefined)
 }
 
-/** When each thing that asks nothing first was last done, or pressed for again too soon after that. */
+async function goTo($: $, repo: Repo, tab: View['tab'], number: number) {
+  await select($, repo, tab, number)
+  await landOn($, repo, tab, number)
+}
+
+/** How often the person moved the keyboard with Tab, an arrow or a click. */
+let moves = 0
+/** The row selected once a confirmed one is left, itself where it's the only one, and `moves` by then. */
+type Left = { selected: number; moves: number }
+
+/** When each thing that asks nothing first was last done or tried, or pressed for again too soon after that. */
 const lastDone = new Map<string, number>()
-/** Whether a press only repeats what was just done, as those of a key that is held down do. */
+/** Whether a press only repeats what was just done or tried, as those of a key that is held down do. */
 async function isRepeat($: $, what: string): Promise<boolean> {
   const at = await $.clock.now()
   const last = lastDone.get(what)
@@ -268,10 +288,12 @@ async function openPage($: $, { root }: Listing, repo: Repo, tab: View['tab'], r
   if (opening.has(url)) return
   opening.add(url)
   const ran = (await isRepeat($, url)) ? null : await gh($, pageArgs(repo, tab, row?.number), root)
+  if (ran) lastDone.set(url, await $.clock.now())
   opening.delete(url)
-  if (!ran) return
-  if (ran.ok) return void lastDone.set(url, await $.clock.now())
+  if (!ran || ran.ok) return
   const text = `Can't open ${row ? `the page of #${row.number}` : 'the repo'}: ${ran.reason}. It's at ${url}`
+  // The panel's own line may be scrolled out of view.
+  $.ui.toast(text, { timeoutMs: TOAST_MS })
   await patch($, { notice: { tone: 'bad', text } })
 }
 
@@ -387,10 +409,17 @@ async function refresh($: $) {
     error: reasonOf(error), prsError: null, issuesError: null, fetchedAt: await $.clock.now(),
   }))
   if (mine !== newest) return
-  await update($, listing, () => next)
+  let isSameRepo = false
+  await update($, listing, old => {
+    isSameRepo = old?.repo?.url === next.repo?.url
+
+    return next
+  })
   await update($, view, now => ({
     ...now,
     isLoading: false,
+    // Another repo can have the same number, and a yes would then close that one.
+    ask: isSameRepo ? now.ask : null,
     autopilot: afterRefresh(now.autopilot, next),
     search: searchAfter(now.search, next.repo),
   }))
@@ -429,13 +458,14 @@ const isChoosing = (ask: View['ask'], kind: Work, number: number, repo: Repo): a
   ask?.kind === kind && ask.number === number && ask.repo === repo.url
 
 /** The first press of Merge or Close: only asks. */
-async function askFor($: $, kind: Ask['kind'], number: number, head: string) {
+async function askFor($: $, from: Repo, kind: Ask['kind'], number: number, head: string) {
   const at = await $.clock.now()
   const isDeleting = kind === 'merge' && (await loadSettings($)).afterMerge === 'delete'
   const list = await read($, listing)
-  const pr = list?.prs.find(one => one.number === number)
-  const isTidying = isDeleting && !!pr && !!list?.repo && keptBecause(list.repo, list.prs, pr) === null
-  const isBranchToGo = isTidying && !list?.repo?.deletesBranch
+  if (list?.repo?.url !== from.url) return
+  const pr = list.prs.find(one => one.number === number)
+  const isTidying = isDeleting && !!pr && keptBecause(list.repo, list.prs, pr) === null
+  const isBranchToGo = isTidying && !list.repo.deletesBranch
   let isAsked = false
   await update($, view, now => {
     isAsked = !now.busy
@@ -587,16 +617,35 @@ async function tidy($: $, root: string, repo: Repo, sent: Sent, notice: Notice):
   }
 }
 
+/** Ends a merge or close whose row stays: selects it again, unless the person went on from the one selected meanwhile. */
+async function stayOn($: $, from: Repo, { kind, number }: Ask, left: Left, notice: Notice) {
+  const tab = kind === 'merge' ? 'prs' : 'issues'
+  const isListed = (await read($, listing))?.repo?.url === from.url
+  let isBack = false
+  let isShown = false
+  await update($, view, now => {
+    // A question there, of which profile, is a sign that they did.
+    isBack = isListed && selectedIn(now.selected, from, tab) === left.selected && now.ask?.number !== left.selected
+    isShown = now.page === 'lists' && now.tab === tab
+    const { selected } = isBack ? selecting(now, from, tab, number) : now
+
+    return { ...now, busy: null, notice, selected }
+  })
+  // Never out of a field: what is typed next would be keys.
+  if (isBack && isShown && moves === left.moves) await landOn($, from, tab, number)
+}
+
 /** `onTaken` runs once the press counts, before anything is sent. */
-async function merge($: $, number: number, onTaken: () => Promise<void>) {
+async function merge($: $, from: Repo, number: number, onTaken: () => Promise<Left>) {
   const ask = await takeAnswer($, 'merge', number)
   const list = await read($, listing)
   if (!ask) return
-  await onTaken()
-  if (!list?.repo?.method) {
-    return void (await patch($, {
-      busy: null, notice: { tone: 'bad', text: `Can't merge #${number}: the repo allows no merge method.` },
-    }))
+  const left = await onTaken()
+  // The number is `from`'s: in a repo listed since the press it'd be another one.
+  if (list?.repo?.url !== from.url || !list.repo.method) {
+    const why = list?.repo?.url === from.url ? 'the repo allows no merge method' : `${from.name} is no longer listed`
+
+    return stayOn($, from, ask, left, { tone: 'bad', text: `Can't merge #${number}: ${why}.` })
   }
   const { repo, root } = list
   const ran = await gh($, mergeArgs(repo, list.repo.method, number, ask.head), root)
@@ -604,7 +653,7 @@ async function merge($: $, number: number, onTaken: () => Promise<void>) {
   const seen = await gh($, prStateArgs(repo, number), root)
   const sent = parseSent(seen.ok ? seen.stdout : '', number)
   const isMerged = sent.state === 'MERGED'
-  const left = ask.isBranchToGo ? " The panel won't delete its branch or change your checkout."
+  const unchanged = ask.isBranchToGo ? " The panel won't delete its branch or change your checkout."
     : ask.isTidying ? " The panel won't change your checkout."
     : ''
   if (isMerged) {
@@ -615,35 +664,35 @@ async function merge($: $, number: number, onTaken: () => Promise<void>) {
     // Where GitHub deletes them itself, by what it says of this one after the merge.
     : { tone: 'good', text: `Merged #${number}.`, isGone: repo.deletesBranch && keptBecause(repo, list.prs, sent) === null }
   const tidied = fate?.isGone && ask.isTidying ? await tidy($, root, repo, sent, fate) : null
-  await patch($, {
-    busy: null,
-    notice: fate && tidied ? { tone: tidied.tone === 'wait' ? 'wait' : fate.tone, text: `${fate.text} ${tidied.text}` }
-      : fate ? { tone: fate.tone, text: fate.text }
-      : !ran.ok ? { tone: 'bad', text: `Can't merge #${number}: ${ran.reason}` }
+  if (fate) {
+    await patch($, {
+      busy: null,
+      notice: tidied ? { tone: tidied.tone === 'wait' ? 'wait' : fate.tone, text: `${fate.text} ${tidied.text}` }
+        : { tone: fate.tone, text: fate.text },
+    })
+  } else {
+    await stayOn($, from, ask, left, !ran.ok ? { tone: 'bad', text: `Can't merge #${number}: ${ran.reason}` }
       : sent.state === 'OPEN'
-        ? { tone: 'wait', text: `Merge of #${number} accepted; it's waiting for its checks or the merge queue.${left}` }
-      : { tone: 'wait', text: `Merge sent for #${number}; refreshing the list to see its state.${left}` },
-  })
+        ? { tone: 'wait', text: `Merge of #${number} accepted; it's waiting for its checks or the merge queue.${unchanged}` }
+      : { tone: 'wait', text: `Merge sent for #${number}; refreshing the list to see its state.${unchanged}` })
+  }
   await refresh($)
 }
 
-async function close($: $, number: number, onTaken: () => Promise<void>) {
+async function close($: $, from: Repo, number: number, onTaken: () => Promise<Left>) {
   const ask = await takeAnswer($, 'close', number)
   const list = await read($, listing)
   if (!ask) return
-  await onTaken()
-  const ran = list?.repo
-    ? await gh($, closeArgs(list.repo, number), list.root)
-    : { ok: false, reason: 'the repo is no longer listed' }
+  const left = await onTaken()
+  const ran = list?.repo?.url === from.url
+    ? await gh($, closeArgs(from, number), list.root)
+    : { ok: false, reason: `${from.name} is no longer listed` }
   if (ran.ok) {
     await update($, listing, now => now && { ...now, issues: now.issues.filter(one => one.number !== number) })
+    await patch($, { busy: null, notice: { tone: 'good', text: `Closed #${number}.` } })
+  } else {
+    await stayOn($, from, ask, left, { tone: 'bad', text: `Can't close #${number}: ${ran.reason}` })
   }
-  await patch($, {
-    busy: null,
-    notice: ran.ok
-      ? { tone: 'good', text: `Closed #${number}.` }
-      : { tone: 'bad', text: `Can't close #${number}: ${ran.reason}` },
-  })
   await refresh($)
 }
 
@@ -801,7 +850,6 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo, pic
     if (await claimFolder($, root, isOwn || root === shell)) claimed = root
     const job: Job = { ...way, kind, numbers, repo, root, ...(profile && { profile }) }
     const { isStarted, how, isUnsure } = await launch($, key, job, claimed !== null, isOwn)
-    lastDone.set(key, await $.clock.now())
     if (isStarted) {
       if (claimed) startedAt.set(claimed, await $.clock.now())
       claimed = null
@@ -813,6 +861,8 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo, pic
   } catch (error) {
     result = { tone: 'bad', text: `No session started for ${refs}: ${reasonOf(error)}` }
   }
+  // Also when it failed: a key held down must not try again and again.
+  lastDone.set(key, await $.clock.now())
   // The app stays on this chat, and the panel's own line may be scrolled out of view.
   $.ui.toast(result.text, { timeoutMs: TOAST_MS })
   await update($, view, now => ({
@@ -882,7 +932,8 @@ const toggleCheck = ($: $, repo: Repo, number: number) =>
 /** On what is checked and listed at the press, which may be less than what was drawn. */
 async function startAutopilot($: $, from: Repo) {
   const numbers = checkedIn(await read($, listing), (await read($, view)).autopilot)
-  if (numbers.length) await start($, 'autopilot', numbers, from)
+  if (!numbers.length || (await isRepeat($, keyOf(from, 'autopilot')))) return
+  await start($, 'autopilot', numbers, from)
 }
 
 export const register: Register = on => {
@@ -929,6 +980,7 @@ export const register: Register = on => {
   // The keys act on the row that the person went to with Tab or a click, too.
   on('ui.focus', { requestId: PANE }, async ($, e, next) => {
     const moved = await next(e)
+    if (e.origin.kind === 'person') moves++
     const number = e.origin.kind === 'person' && e.element ? rowOf(e.element) : null
     if (number !== null) {
       const repo = (await read($, listing))?.repo
@@ -986,7 +1038,7 @@ export const register: Register = on => {
 
     const step = async (repo: Repo, by: 1 | -1) => {
       const next = stepFrom(numbers, selectedIn((await read($, view)).selected, repo, now.tab), by)
-      if (next !== undefined) await goTo($, repo, now.tab, next, homeOf(next))
+      if (next !== undefined) await goTo($, repo, now.tab, next)
     }
     const stepButton = (repo: Repo, by: 1 | -1) => (
       <Button
@@ -1000,16 +1052,20 @@ export const register: Register = on => {
       </Button>
     )
     /** A confirmed row is about to leave: the keyboard goes on to the next, or to the list's own button. */
-    const leaveRow = async (number: number) => {
-      const next = neighborOf(numbers, number)
-      if (next === undefined || !list?.repo) return focusOn($, `tab-${now.tab}`)
-      await goTo($, list.repo, now.tab, next, homeOf(next))
+    const leaveRow = async (repo: Repo, number: number): Promise<Left> => {
+      const left = { selected: neighborOf(numbers, number) ?? number, moves }
+      if (left.selected === number) focusOn($, `tab-${now.tab}`)
+      else await goTo($, repo, now.tab, left.selected)
+
+      return left
     }
 
     // The label of a row's button is its name, which says the row too; its child is what is drawn.
     // Merge or Close: a button, then Cancel and Confirm, then what is running.
     const guarded = (kind: Ask['kind'], number: number, head: string, isPrimary: boolean) => {
       const verb = kind === 'merge' ? 'Merge' : 'Close'
+      const repo = list?.repo
+      if (!repo) return null
       if (now.busy?.kind === kind && now.busy.number === number) {
         return <Text dimColor>{kind === 'merge' ? 'Merging' : 'Closing'} #{number}…</Text>
       }
@@ -1018,19 +1074,21 @@ export const register: Register = on => {
           <Box gap="sm">
             <Button
               key={`cancel-${number}`}
-              label="Cancel"
+              label={`Cancel ${kind} of #${number}`}
               hotkey={rowKey(number, KEYS.no)}
               onPress={onRow(number, () => cancelAsk(`${kind}-${number}`))}
-            />
+            >
+              Cancel
+            </Button>
             <Button
               key={`confirm-${kind}-${number}`}
               label={`Confirm ${kind} #${number}`}
               hotkey={rowKey(number, KEYS.yes)}
               variant="primary"
               onPress={onRow(number, () => {
-                const onTaken = () => leaveRow(number)
+                const onTaken = () => leaveRow(repo, number)
 
-                return kind === 'merge' ? merge($, number, onTaken) : close($, number, onTaken)
+                return kind === 'merge' ? merge($, repo, number, onTaken) : close($, repo, number, onTaken)
               })}
             />
           </Box>
@@ -1043,7 +1101,7 @@ export const register: Register = on => {
           label={`${verb} #${number}`}
           hotkey={rowKey(number, KEYS[kind])}
           variant={isPrimary ? 'primary' : 'secondary'}
-          onPress={onRow(number, () => askFor($, kind, number, head))}
+          onPress={onRow(number, () => askFor($, repo, kind, number, head))}
         >
           {verb}
         </Button>
@@ -1061,10 +1119,12 @@ export const register: Register = on => {
         return (
           <Button
             key={`cancel-${kind}-${number}`}
-            label="Cancel"
+            label={`Cancel ${kind} of #${number}`}
             hotkey={rowKey(number, KEYS.no)}
             onPress={onRow(number, () => cancelAsk(`${kind}-${number}`))}
-          />
+          >
+            Cancel
+          </Button>
         )
       }
 
@@ -1099,11 +1159,13 @@ export const register: Register = on => {
             {options.map(({ id, name }, i) => (
               <Button
                 key={`pick-${kind}-${number}-${id || 'none'}`}
-                label={name}
+                label={`${WORK[kind].verb} #${number} with ${id ? name : 'no profile'}`}
                 hotkey={i ? undefined : rowKey(number, KEYS.yes)}
                 variant={i ? 'secondary' : 'primary'}
                 onPress={onRow(number, () => pick($, kind, number, repo, id))}
-              />
+              >
+                {name}
+              </Button>
             ))}
           </Box>
         </Box>
@@ -1116,7 +1178,7 @@ export const register: Register = on => {
       return result && !isStarting(kind, number) && <Text color={COLOR[result.tone]}>{result.text}</Text>
     }
 
-    /** Comes first in its line, so that the buttons a row always has stay where they are. A row's page by a button: the link in its heading can't have a key, nor can Tab reach it. */
+    /** Comes first in its line, so that the buttons a row always has stay at the right edge, on a line of their own where they no longer fit. A row's page by a button: the link in its heading can't have a key, nor can Tab reach it. */
     const openButton = (item: Row) => item.number === selected && list?.repo && (
       <Button
         key={`open-${item.number}`}
@@ -1169,7 +1231,7 @@ export const register: Register = on => {
           {now.order.prs === 'label' && pr.labels.length > 0 && labelLine(sortLabels(pr.labels))}
           <Box justifyContent="space-between" alignItems="center" gap="sm" flexWrap="wrap">
             <Text color={COLOR[pr.tone]}>{MARK[pr.tone]} {pr.state}</Text>
-            <Box justifyContent="flex-end" columnGap="sm" flexWrap="wrap">
+            <Box flexGrow={1} justifyContent="flex-end" columnGap="sm" flexWrap="wrap">
               {!isAsking && openButton(pr)}
               {!isAsking && work('review', pr.number, !isReady)}
               {guarded('merge', pr.number, pr.head, isReady)}
@@ -1210,8 +1272,6 @@ export const register: Register = on => {
     const piloted = list?.repo && now.autopilot?.repo === list.repo.url ? list.repo : null
     const checked = checkedIn(list, now.autopilot)
 
-    /** The button of a row that the keyboard lands on: the one that Enter, held down, does no harm on. */
-    const homeOf = (number: number) => `${now.tab === 'prs' ? 'merge' : piloted ? 'check' : 'close'}-${number}`
     const cancelAsk = async (button: string) => {
       await patch($, { ask: null })
       focusOn($, button)
@@ -1667,7 +1727,7 @@ export const register: Register = on => {
             {list?.repo
               ? <Link href={list.repo.url} label={list.repo.name} />
               : <Text dimColor wrap="truncate-start">{list?.root ?? 'Reading the repo…'}</Text>}
-            <Box gap="sm">
+            <Box flexGrow={1} justifyContent="flex-end" gap="sm">
               {list?.repo && (
                 <Button
                   key="open-repo"
@@ -1679,7 +1739,8 @@ export const register: Register = on => {
               )}
               <Button
                 key="refresh"
-                label={now.isLoading ? 'Refreshing…' : 'Refresh'}
+                // As wide as the other: a wider one could wrap the line, and move all below it, at each refresh.
+                label={now.isLoading ? 'Loading' : 'Refresh'}
                 hotkey={KEYS.refresh}
                 dimColor
                 onPress={async () => {
@@ -1696,7 +1757,7 @@ export const register: Register = on => {
               ? <Text color={service.color}>{service.mark} GitHub {service.word}</Text>
               : <Text dimColor>GitHub status…</Text>)}
             {/* One key to open and to close each, so that the keyboard stays on it; pressed from a row, it goes there. */}
-            <Box gap="sm">
+            <Box flexGrow={1} justifyContent="flex-end" gap="sm">
               <Button
                 key="keys"
                 label={isInKeys ? 'Close keys' : 'Keys'}
