@@ -434,6 +434,10 @@ for (const [how, refusal] of [['an error', { text: REFUSAL, isError: true }], ['
     expect(w.prompts).toEqual([])
 
     // Again: the new card takes the old one's place. Nothing started, so the folder is still free.
+    // Not at once: a key held down makes one card, not one for each repeat.
+    await ui.press({ key: 'review-12' })
+    expect(w.started).toHaveLength(2)
+    await w.clock.advance(5000)
     await ui.press({ key: 'review-12' })
     expect(w.started.slice(2).map(e => [e.tool, e.initiation ?? e.task_id, worktreeAsked(e)])).toEqual([
       [START_TOOL, 'user_asked', 'left to the app'],
@@ -3191,6 +3195,19 @@ test('a key held down opens a page once and starts a session once', async ($, on
   await hit(ui, 'o')
   expect(w.started).toHaveLength(2)
   expect(w.ran.filter(argv => argv.includes('--web'))).toHaveLength(3)
+  await ui.unmount()
+})
+
+test('a page that is slow to open keeps no other from opening', async ($, on) => {
+  const answers: (() => void)[] = []
+  const w = world(on, { gh: args => (args.includes('--web') ? new Promise<Ran>(done => answers.push(() => done({}))) : undefined) })
+  const ui = await open($, w)
+  await hit(ui, 'j')
+  const presses = [ui.press({ key: 'open-12' }), ui.press({ key: 'open-12' }), ui.press({ key: 'open-repo' })]
+  while (answers.length < 2) await w.clock.settle()
+  for (const answer of answers) answer()
+  await Promise.all(presses)
+  expect(w.ran.filter(argv => argv.includes('--web')).map(argv => argv.slice(1, 4).join(' ')).sort()).toEqual(['pr view 12', 'repo view github.com/acme/app'])
   await ui.unmount()
 })
 

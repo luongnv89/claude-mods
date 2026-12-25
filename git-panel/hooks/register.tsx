@@ -260,14 +260,16 @@ async function isRepeat($: $, what: string): Promise<boolean> {
   return true
 }
 
-let isOpeningPage = false
+/** The addresses that gh is opening now. */
+const opening = new Set<string>()
 /** No engine call opens an address, and a key can press a Button only, never a Link: gh does it. */
 async function openPage($: $, { root }: Listing, repo: Repo, tab: View['tab'], row?: Row) {
   const { url } = row ?? repo
-  if (isOpeningPage || (await isRepeat($, url))) return
-  isOpeningPage = true
-  const ran = await gh($, pageArgs(repo, tab, row?.number), root)
-  isOpeningPage = false
+  if (opening.has(url)) return
+  opening.add(url)
+  const ran = (await isRepeat($, url)) ? null : await gh($, pageArgs(repo, tab, row?.number), root)
+  opening.delete(url)
+  if (!ran) return
   if (ran.ok) return void lastDone.set(url, await $.clock.now())
   const text = `Can't open ${row ? `the page of #${row.number}` : 'the repo'}: ${ran.reason}. It's at ${url}`
   await patch($, { notice: { tone: 'bad', text } })
@@ -799,8 +801,8 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo, pic
     if (await claimFolder($, root, isOwn || root === shell)) claimed = root
     const job: Job = { ...way, kind, numbers, repo, root, ...(profile && { profile }) }
     const { isStarted, how, isUnsure } = await launch($, key, job, claimed !== null, isOwn)
+    lastDone.set(key, await $.clock.now())
     if (isStarted) {
-      lastDone.set(key, await $.clock.now())
       if (claimed) startedAt.set(claimed, await $.clock.now())
       claimed = null
     }
