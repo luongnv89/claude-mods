@@ -2083,7 +2083,7 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     expect(now).toEqual({ on: 'refs/heads/main', isMainNew: true, local: false })
     expect(changes(w)).toEqual([
       [...INTO_MAIN, '.', 'refs/remotes/origin/main:refs/heads/main'],
-      ['switch', '--no-guess', '--no-overwrite-ignore', 'main'],
+      ['switch', '--no-guess', '--no-overwrite-ignore', '--no-recurse-submodules', 'main'],
       ['update-ref', '--no-deref', '-d', 'refs/heads/b12', HEAD],
       ['config', '--local', '--remove-section', 'branch.b12'],
     ])

@@ -131,7 +131,8 @@ export async function tidyCheckout(look: Look, merge: Merge): Promise<Notice | n
   const moved = await git(...fetchArgs('.', upstream, HEADS + main))
   if (moved.code !== 0) return stays(`couldn't update ${main} (${moved.reason})`)
   // An ignored file that the default branch has too would be overwritten without a word.
-  const switched = await git('switch', '--no-guess', '--no-overwrite-ignore', main)
+  // Git doesn't check that inside submodules, so they aren't switched, whatever `submodule.recurse` says.
+  const switched = await git('switch', '--no-guess', '--no-overwrite-ignore', '--no-recurse-submodules', main)
   if (switched.code !== 0) {
     const now = await git('symbolic-ref', '-q', 'HEAD')
     const isUntouched = now.stdout.trim() === HEADS + ref && (await whyNotNow(look)) === null

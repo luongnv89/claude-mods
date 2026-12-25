@@ -116,7 +116,7 @@ After the merge, the panel says whether the branch was deleted, or why not. If t
 
 #### Your checkout after a merge
 
-With **Delete the branch**, once the branch is gone from GitHub, a checkout that is on it ends on the default branch with the merge in it. The panel fetches the default branch from the remote that your local one follows, moves your local one forward to it, switches, and deletes the local copy of the merged branch.
+With **Delete the branch**, once the branch is gone from GitHub, a checkout that is on it ends on the default branch with the merge in it. The panel fetches the default branch from the remote that your local one follows, moves your local one forward to it, switches, and deletes the local copy of the merged branch. Submodules stay at the commit they were on, whatever `submodule.recurse` says.
 
 It forces nothing. It leaves the checkout as it is, and says why, when:
 
