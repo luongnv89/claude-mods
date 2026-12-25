@@ -3,19 +3,19 @@
 The open pull requests and issues of the repo you're in, in a panel beside your Claude Code chat. Modeled on [rex-github](https://github.com/luongnv89/rex-extensions/tree/main/github), the same idea for the Rex terminal.
 
 ```text
-acme/app                             [ Refresh ]
-● GitHub operational                [ Settings ]
+acme/app               [ Open repo ] [ Refresh ]
+● GitHub operational       [ Keys ] [ Settings ]
 
-[ Pull requests 3 ] [ Issues 8 ]
+[ Pull requests 3 ] [ Issues 8 ] [ ↓ ] [ ↑ ]
 
 Search words of a title
 Sort Newest (usual)  Label Any
 Opened Any  Status Any
 
-#42 Keep the sidebar open after a reload
+▸ #42 Keep the sidebar open after a reload
 Reloading the window closed the sidebar, even when…
 ann · fix/sidebar-reload · 2d
-✓ Checks passed             [ Review ] [ Merge ]
+✓ Checks passed    [ Review ] [ Merge ] [ Open ]
 ```
 
 ## Install
@@ -39,9 +39,9 @@ The panel opens when a session starts, on the list you chose last in any session
 | `/git-panel <folder>` | Shows the repo in another folder |
 | `/git-panel .` | Goes back to the session's own folder |
 
-While the panel has the keyboard, `1` and `2` switch tabs, `r` refreshes, `,` opens and closes the settings, and on the issues `p` turns Auto-pilot on or off and `s` starts it. The lists hold up to 50 pull requests and 50 issues. They refresh every 2 minutes, after each turn, and when you press **Refresh**.
+It works [without a mouse](#keys) too. The lists hold up to 50 pull requests and 50 issues. They refresh every 2 minutes, after each turn, and when you press **Refresh**.
 
-**Search**, above each list, narrows it as you type to the rows whose title has every word, in any order and in capitals or not. Part of a word is enough. The panel says how many rows match, and **Clear** brings them all back, turning off the filters below too. Each list keeps its own search and filters until you clear them or the panel shows another repo. Only the rows listed are searched and filtered, so at most the 50 most recent. While you type in the field, the keys above are text in it.
+**Search**, above each list, narrows it as you type to the rows whose title has every word, in any order and in capitals or not. Part of a word is enough. The panel says how many rows match, and **Clear** brings them all back, turning off the filters below too. Each list keeps its own search and filters until you clear them or the panel shows another repo. Only the rows listed are searched and filtered, so at most the 50 most recent. While you type in the field, the panel's [keys](#keys) are text in it.
 
 **Sort**, under the search, says which order the list is in and changes it:
 
@@ -79,7 +79,7 @@ For a repo on github.com, the line under its name is GitHub's own status, from [
 
 It stays when the repo itself can't be read. The panel asks `www.githubstatus.com` for it when it refreshes, at most once a minute, and never while it's closed. A repo on another host, GitHub Enterprise included, shows no status.
 
-Each row links to its page on GitHub, and shows one line of its description, as plain text, and the time since its last update.
+Each row links to its page on GitHub, which **Open** on the [selected row](#keys) opens too, and shows one line of its description, as plain text, and the time since its last update.
 
 Each pull request says where it stands, in words and with a mark:
 
@@ -98,6 +98,40 @@ Each issue shows its labels, with a dot in the color they have on GitHub. `+2` m
 - **Review** and **Resolve** each start the IDD skill in a new session, with the model and thinking level of a [profile](#profiles) if you like, and put no prompt in the current chat. These skills can commit, push and open pull requests, and a review can merge when the repo's `.idd.yml` says so. You can give either button [your own label and prompt](#settings).
 
 Titles and descriptions are never put in the prompt, since anyone can write those: Claude is told only the numbers and the repo's name.
+
+### Keys
+
+These work while the panel has the keyboard. `?`, or **Keys** under the repo's name, lists them in the panel.
+
+| Key | Does |
+| --- | --- |
+| `?` | Shows or closes the list of keys |
+| `,` | Opens or closes the settings |
+| `r` | Refreshes |
+| `g` | Opens the repo on GitHub |
+| `1`, `2` | Pull requests, issues |
+| `j`, `k` | Select the next row, the row before |
+| `u` | Clears the search and the filters |
+
+The selected row has a `▸` before its number, and only its buttons have keys. None is selected until you press `j` or `k`, go to a button of a row with Tab, or press one. Each list has its own.
+
+| Key | Does, on the selected row |
+| --- | --- |
+| `o` | Opens its page on GitHub |
+| `a` | Reviews the pull request, or resolves the issue |
+| `m` | Merges the pull request: asks first |
+| `c` | Closes the issue: asks first |
+| `y` | Yes to that question, or starts with the first [profile](#profiles) offered |
+| `n` | No: takes the question back |
+| `x` | In Auto-pilot, checks or unchecks the issue |
+
+The key that asks never answers, so holding it down never merges or closes. Selecting another row takes the question back. On the issues, `p` turns Auto-pilot on or off and `s` starts it.
+
+In the settings, `b` keeps and `d` deletes the branch after a merge, `a` adds a profile, `1` to `9` open the first nine to be changed, and `y` saves or `n` cancels the open one.
+
+The rest has no key: Tab goes to the search, the sort, the filters, the other profiles offered, a profile's **Delete** and the fields and lists of the settings. After a question, the keyboard is on **Cancel**, and Tab goes on from there. In a text field every key is text, until Tab leaves it.
+
+`o`, `g` and their buttons have `gh` open the page, in the browser of the computer that Claude Code runs on. If that's not the one in front of you, use the links instead. When it can't, the panel gives the address.
 
 ### Settings
 

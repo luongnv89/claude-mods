@@ -153,8 +153,12 @@ export type Search = { repo: string; prs: Narrowing; issues: Narrowing }
 /** What a list is sorted by; `newest` is the usual order, GitHub's own. */
 export type Order = 'newest' | 'oldest' | 'az' | 'za' | 'label' | 'status'
 
+/** The row of each list that the keys act on, for the repo at this URL; null while none is chosen. */
+export type Selected = { repo: string; prs: number | null; issues: number | null }
+
 export type View = {
-  page: 'lists' | 'settings'
+  /** `keys` is the list of the keys. */
+  page: 'lists' | 'settings' | 'keys'
   settings: Settings
   drafts: Partial<Record<ButtonField, Draft>>
   /** Null while no profile is open to be changed. */
@@ -177,6 +181,7 @@ export type View = {
   autopilot: Autopilot | null
   /** Null until something is typed or filtered, and again once another repo is shown. */
   search: Search | null
+  selected: Selected | null
   /** Each list's own, whichever repo is shown. */
   order: { prs: Order; issues: Order }
   /** Whether the folder's repo is on github.com, the only host GitHub's status is for. */

@@ -1,6 +1,6 @@
 {
   "name": "git-panel",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "A side panel of the repo's open pull requests and issues: merge, close, review and resolve them with the IDD skills.",
   "author": { "name": "Luong NGUYEN", "url": "https://github.com/luongnv89" },
   "homepage": "https://github.com/luongnv89/claude-mods/tree/main/git-panel",
