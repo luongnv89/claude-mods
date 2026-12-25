@@ -796,8 +796,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.press({ key: 'check-9' })
     expect((await ui.find({ key: 'autopilot-start' }))?.props.label).toBe('Start 3')
     await ui.press({ key: 'check-8' })
-    expect((await ui.find({ key: 'check-8' }))?.props.label).toBe('☐ Check')
-    expect((await ui.find({ key: 'check-9' }))?.props.label).toBe('☑ Checked')
+    expect((await ui.find({ key: 'check-8' }))?.text).toBe('☐ Check')
+    expect((await ui.find({ key: 'check-9' }))?.text).toBe('☑ Checked')
     expect((await ui.find({ key: 'autopilot-start' }))?.props.label).toBe('Start 2')
     await ui.press({ key: 'autopilot-start' })
 
@@ -829,14 +829,14 @@ test('when auto-pilot cannot start, the panel says why and the issues stay check
   await ui.press({ key: 'autopilot-start' })
 
   expect(await ui.find({ type: 'Text', text: /^No session started for #7: not now$/ })).toBeDefined()
-  expect((await ui.find({ key: 'check-7' }))?.props.label).toBe('☑ Checked')
+  expect((await ui.find({ key: 'check-7' }))?.text).toBe('☑ Checked')
   await ui.press({ key: 'autopilot-start' })
   expect(w.started).toHaveLength(2)
 
   await ui.press({ key: 'autopilot-cancel' })
   expect(await ui.find({ key: 'resolve-7' })).toBeDefined()
   await ui.press({ key: 'autopilot' })
-  expect((await ui.find({ key: 'check-7' }))?.props.label).toBe('☐ Check')
+  expect((await ui.find({ key: 'check-7' }))?.text).toBe('☐ Check')
   await ui.unmount()
 })
 
@@ -2499,7 +2499,7 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     await $.session.start({ ...START, surface })
     await w.clock.settle()
     let ui = await $.ui.mount({ ...PANE, surface })
-    const labelOf = async (key: string) => (await ui.find({ key }))?.props.label
+    const labelOf = async (key: string) => (await ui.find({ key }))?.text
     await ui.press({ key: 'settings' })
 
     // Typed only: nothing is kept until it's saved.
@@ -2557,7 +2557,7 @@ for (const [what, field, text, why] of [
     expect(await says(ui, why)).toBeUndefined()
     await ui.press({ key: `cancel-${field}` })
     expect((await ui.find({ key: field }))?.props.value).toBe('')
-    expect(w.focused).toEqual([field])
+    expect(w.focused).toEqual(['settings', field])
     await ui.unmount()
   })
 }
@@ -2594,7 +2594,7 @@ test('a label or a prompt that cannot be saved stays in its field, and the butto
   await ui.input({ key: 'reviewLabel', text: 'Look!', kind: 'change' })
   expect(await says(ui, /^Couldn't save the setting: /)).toBeUndefined()
   await ui.press({ key: 'settings' })
-  expect((await ui.find({ key: 'review-12' }))?.props.label).toBe('Review')
+  expect((await ui.find({ key: 'review-12' }))?.text).toBe('Review')
   await ui.unmount()
 })
 
@@ -2615,9 +2615,9 @@ for (const [what, store, why] of [
 
 test('a kept label that cannot be shown leaves the button its own name', async ($, on) => {
   const ui = await open($, world(on, { store: { settings: { reviewLabel: 'x'.repeat(99), resolveLabel: 5, autopilotLabel: 'Go' } } }))
-  expect((await ui.find({ key: 'review-12' }))?.props.label).toBe('Review')
+  expect((await ui.find({ key: 'review-12' }))?.text).toBe('Review')
   await ui.press({ key: 'tab-issues' })
-  expect((await ui.find({ key: 'resolve-7' }))?.props.label).toBe('Resolve')
+  expect((await ui.find({ key: 'resolve-7' }))?.text).toBe('Resolve')
   expect((await ui.find({ key: 'autopilot' }))?.props.label).toBe('Go')
   await ui.unmount()
 })
@@ -2726,7 +2726,7 @@ test('a saved profile changes only what was typed, and one deleted in another se
   await ui.input({ key: 'profile-name', text: 'Slow' })
   expect(w.kept.get('settings')).toEqual({ profiles: [] })
   expect(await says(ui, "It's been deleted in another session.")).toBeDefined()
-  expect(w.focused).toEqual(['profile-name', 'edit-profile-q', 'profile-name'])
+  expect(w.focused).toEqual(['settings', 'profile-name', 'edit-profile-q', 'profile-name'])
   await ui.unmount()
 })
 
@@ -3161,10 +3161,65 @@ test('o and g open the pages with gh, and say the address when it cannot', async
     'repo view github.com/acme/app --web', 'pr view 12 -R github.com/acme/app --web', 'issue view 7 -R github.com/acme/app --web',
   ])
   isOffline = true
+  await w.clock.advance(5000)
   await hit(ui, 'o')
   expect(await ui.find({ type: 'Text', text: "Can't open the page of #7: no browser. It's at https://github.com/acme/app/issues/7" })).toBeDefined()
   await hit(ui, 'g')
   expect(await ui.find({ type: 'Text', text: "Can't open the repo: no browser. It's at https://github.com/acme/app" })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a key held down opens a page once and starts a session once', async ($, on) => {
+  const w = world(on, { desktop: DESKTOP })
+  const ui = await open($, w)
+  await hit(ui, 'j')
+  // Slower than any keyboard repeats, and each press comes after the one before is through.
+  const hold = async (key: string) => {
+    for (let i = 0; i < 6; i++) {
+      await hit(ui, key)
+      await w.clock.advance(1500)
+    }
+  }
+  await hold('a')
+  expect(w.started).toHaveLength(1)
+  await hold('o')
+  await hold('g')
+  expect(w.ran.filter(argv => argv.includes('--web'))).toHaveLength(2)
+  // Let go, each works again.
+  await w.clock.advance(5000)
+  await hit(ui, 'a')
+  await hit(ui, 'o')
+  expect(w.started).toHaveLength(2)
+  expect(w.ran.filter(argv => argv.includes('--web'))).toHaveLength(3)
+  await ui.unmount()
+})
+
+test('a key that takes the rows or the question away puts the keyboard on its own button', async ($, on) => {
+  const w = world(on)
+  const ui = await open($, w)
+  for (const [key, button] of [['?', 'keys'], ['?', 'keys'], [',', 'settings'], [',', 'settings'], ['2', 'tab-issues'], ['1', 'tab-prs']] as const) {
+    await hit(ui, key)
+    expect([key, w.focused.at(-1)]).toEqual([key, button])
+  }
+  await hit(ui, 'j')
+  await hit(ui, 'r')
+  // Without a question it stays in the row.
+  expect(w.focused.at(-1)).toBe('merge-12')
+  await hit(ui, 'm')
+  await hit(ui, 'r')
+  expect(w.focused.at(-1)).toBe('refresh')
+  await ui.unmount()
+})
+
+test("a row's buttons are named with its number, and selecting it moves none of them", async ($, on) => {
+  const w = world(on)
+  const ui = await open($, w)
+  const inRow = async () => (await ui.findAll({ type: 'Button' })).filter(one => /-12$/.test(String(one.key))).map(one => [one.props.label, one.text])
+  const usual = [['Review #12', 'Review'], ['Merge #12', 'Merge']]
+  expect(await inRow()).toEqual(usual)
+  await hit(ui, 'j')
+  // They're at the right edge: what comes before them leaves them there.
+  expect(await inRow()).toEqual([['Open #12', 'Open'], ...usual])
   await ui.unmount()
 })
 

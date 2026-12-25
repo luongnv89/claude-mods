@@ -15,7 +15,7 @@ Opened Any  Status Any
 ▸ #42 Keep the sidebar open after a reload
 Reloading the window closed the sidebar, even when…
 ann · fix/sidebar-reload · 2d
-✓ Checks passed    [ Review ] [ Merge ] [ Open ]
+✓ Checks passed    [ Open ] [ Review ] [ Merge ]
 ```
 
 ## Install
