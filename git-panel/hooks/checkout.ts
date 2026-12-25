@@ -1,6 +1,7 @@
 // Takes a checkout off a branch that was merged. Nothing here is ever forced: each
 // step is one that git itself refuses when something would be lost, and all that can
 // be known beforehand is checked before the first change.
+import type { Notice } from '../types'
 import { firstLine, isBranchName } from './github'
 
 /** `code` is null when git couldn't run, or didn't end in time. */
@@ -88,12 +89,12 @@ async function dropLocal(git: Git, { ref, head }: Merge): Promise<string | null>
 
 /**
  * Brings a checkout that is on the merged branch to the default one, with the merge
- * in it. Answers a sentence on how that went; null when it's on another branch.
+ * in it. Says how that went, as a warning only when it needs a look; null when it's on another branch.
  */
-export async function tidyCheckout(look: Look, merge: Merge): Promise<string | null> {
+export async function tidyCheckout(look: Look, merge: Merge): Promise<Notice | null> {
   const { git } = look
   const { ref, head, base, commit, defaultBranch: main } = merge
-  const stays = (why: string) => `Your checkout stays as it is: ${why}.`
+  const stays = (why: string): Notice => ({ tone: 'good', text: `Your checkout stays as it is: ${why}.` })
 
   const at = await git('symbolic-ref', '-q', 'HEAD')
   if (at.code === 1) return stays("it's on no branch")
@@ -137,14 +138,15 @@ export async function tidyCheckout(look: Look, merge: Merge): Promise<string | n
 
     return isUntouched
       ? stays(`git didn't switch to ${main} (${switched.reason})`)
-      : `Couldn't finish the switch of your checkout to ${main} (${switched.reason}). See what git status says there.`
+      : { tone: 'wait', text: `Couldn't finish the switch of your checkout to ${main} (${switched.reason}). See what git status says there.` }
   }
 
   const kept = await dropLocal(git, merge)
 
-  return kept === null
-    ? `Your checkout is now on ${main}, with the merge in it, and the local branch is deleted.`
-    : `Your checkout is now on ${main}, with the merge in it. The local branch is kept: ${kept}.`
+  return {
+    tone: 'good',
+    text: `Your checkout is now on ${main}, with the merge in it${kept === null ? ', and the local branch is deleted.' : `. The local branch is kept: ${kept}.`}`,
+  }
 }
 
 type Session = { cwd?: unknown; status?: unknown; state?: unknown }

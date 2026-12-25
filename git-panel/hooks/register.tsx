@@ -399,20 +399,40 @@ async function readAtWork($: $): Promise<string[] | null> {
   return null
 }
 
+/** Whether a folder is in this checkout, and not in a worktree or a repo of its own; null when that can't be told. */
+async function isIn($: $, folder: string, root: string): Promise<boolean | null> {
+  const found = await rootOf($, folder).catch(() => undefined)
+  if (found) return found === root
+  // One that is gone from the checkout says nothing of where its session went on.
+  if (folder === root || folder.startsWith(`${root}/`)) return null
+  if (found === null) return false
+
+  // Git can't run in a folder that is gone either.
+  return (await $.fs.exists(folder).catch(() => true)) ? null : false
+}
+
+const UNSURE = "couldn't tell whether a session is at work in it"
+// A session that has just begun may not be listed yet.
+const LISTED_MS = 60_000
+/** When the panel last started a session in a folder itself. */
+const startedAt = new Map<string, number>()
+
 /** Why a checkout may be in use, by this chat or any other session on this computer; null when it isn't. */
 async function whyInUse($: $, root: string): Promise<string | null> {
   const { project, shell } = await chatFolders($)
   if ((root === project || root === shell) && !(await isChatIdle($))) return 'this chat is at work in it'
+  const since = startedAt.get(root)
+  if (since !== undefined && (await $.clock.now()) - since < LISTED_MS) return 'the panel has just started a session in it'
   const folders = await readAtWork($)
-  if (!folders) return "couldn't tell whether a session is at work in it"
-  // A session in a worktree of its own, or in a folder that is gone, isn't in this one.
-  const roots = await Promise.all([...new Set(folders)].map(folder => rootOf($, folder).catch(() => null)))
+  if (!folders) return UNSURE
+  const places = await Promise.all([...new Set(folders)].map(folder => isIn($, folder, root)))
+  if (places.includes(true)) return 'a session is at work in it, or waits for you there'
 
-  return roots.includes(root) ? 'a session is at work in it, or waits for you there' : null
+  return places.includes(null) ? UNSURE : null
 }
 
 /** Takes the checkout off a branch that is merged and gone. Answers what became of it; null when it wasn't on that branch. */
-async function tidy($: $, root: string, repo: Repo, sent: Sent, notice: Notice): Promise<string | null> {
+async function tidy($: $, root: string, repo: Repo, sent: Sent, notice: Notice): Promise<Notice | null> {
   const git: Git = async (...args) => {
     try {
       const ran = await $.process.run(['git', ...args], {
@@ -442,7 +462,7 @@ async function tidy($: $, root: string, repo: Repo, sent: Sent, notice: Notice):
       onStart: () => patch($, { notice: { tone: 'wait', text: `${notice.text} Tidying your checkout…` } }),
     }, { ...sent, defaultBranch: repo.defaultBranch ?? '' })
   } catch (error) {
-    return `Couldn't tidy your checkout: ${reasonOf(error)}`
+    return { tone: 'wait', text: `Couldn't tidy your checkout: ${reasonOf(error)}` }
   } finally {
     if (isClaimed) await update($, view, now => ({ ...now, occupied: now.occupied.filter(one => one !== root) }))
   }
@@ -476,7 +496,8 @@ async function merge($: $, number: number) {
   const tidied = fate?.isGone && ask.isTidying ? await tidy($, root, repo, sent, fate) : null
   await patch($, {
     busy: null,
-    notice: fate ? { tone: fate.tone, text: tidied ? `${fate.text} ${tidied}` : fate.text }
+    notice: fate && tidied ? { tone: tidied.tone === 'wait' ? 'wait' : fate.tone, text: `${fate.text} ${tidied.text}` }
+      : fate ? { tone: fate.tone, text: fate.text }
       : !ran.ok ? { tone: 'bad', text: `Can't merge #${number}: ${ran.reason}` }
       : sent.state === 'OPEN'
         ? { tone: 'wait', text: `Merge of #${number} accepted; it's waiting for its checks or the merge queue.${left}` }
@@ -633,7 +654,10 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo) {
     if (await claimFolder($, root, isOwn || root === shell)) claimed = root
     const job: Job = { ...way, kind, numbers, repo, root }
     const { isStarted, how } = await launch($, key, job, claimed !== null, isOwn)
-    if (isStarted) claimed = null
+    if (isStarted) {
+      if (claimed) startedAt.set(claimed, await $.clock.now())
+      claimed = null
+    }
     result = isStarted
       ? { tone: 'good', text: `${verb} of ${refs} started in a new session. ${how}` }
       : { tone: 'wait', text: `${verb} of ${refs} is ready. ${how}` }

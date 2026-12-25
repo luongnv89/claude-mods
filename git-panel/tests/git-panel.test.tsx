@@ -2155,7 +2155,8 @@ test('a checkout on another branch is left alone, with its local copy of the mer
   const w = world(on, { store: DELETING, gh: mergeOf(MERGED), git: checkout({ 'symbolic-ref': { stdout: 'refs/heads/b1\n' } }).git })
   const ui = await open($, w)
   await confirmMerge(ui, w)
-  expect(await says(ui, DONE)).toBeDefined()
+  // Nothing more is said of it.
+  expect((await says(ui, /^Merged #12/))?.text).toBe(DONE)
   expect(changes(w)).toEqual([])
   await ui.unmount()
 })
@@ -2190,6 +2191,10 @@ for (const [what, more, why] of [
   ['has commits of its own on the default branch', { git: checkout({ '--is-ancestor refs/heads/main': { exitCode: 1 } }).git }, "the local main has commits that origin's doesn't"],
   ["can't update the default branch", { git: checkout({ 'fetch-head --refmap= . ': { exitCode: 1, stderr: 'error: cannot lock ref' } }).git }, "couldn't update main (error: cannot lock ref)"],
   ['is refused the switch', { git: checkout({ switch: { exitCode: 1, stderr: 'error: would be overwritten' } }).git }, "git didn't switch to main (error: would be overwritten)"],
+  ['has a session whose subfolder is gone', { agents: atWork({ cwd: '/work/app/gone', status: 'busy' }), git: (args, cwd) => cwd === '/work/app/gone' ? 'hangs' : checkout().git(args, cwd) }, UNREAD],
+  ["has a session whose folder can't be looked up", { agents: atWork({ cwd: '/broken', status: 'busy' }), files: ['/broken'] }, UNREAD],
+  ["can't be looked into", { git: checkout({ '--git-path': { exitCode: 128, stderr: 'fatal: odd' } }).git }, "git couldn't look into it (fatal: odd)"],
+  ["can't compare the default branch", { git: checkout({ '--is-ancestor refs/heads/main': { exitCode: 128 } }).git }, "couldn't compare main with origin's"],
   ["doesn't know which commits merged", { gh: mergeOf(merged(12)) }, "GitHub didn't say which commits merged"],
   ["had its branch merged into another one", { gh: mergeOf(merged(12, { baseRefName: 'next', headRefOid: HEAD, mergeCommit: { oid: MERGE } })) }, "the merge isn't into main"],
 ] as [string, World, string][]) {
@@ -2223,6 +2228,57 @@ for (const [what, agents] of [
     await ui.unmount()
   })
 }
+
+test('a checkout that changes branches during the fetch is left there', async ($, on) => {
+  const { now, git } = checkout()
+  const w = world(on, {
+    store: DELETING, gh: mergeOf(MERGED),
+    git: (args, cwd) => {
+      if (args[0] === 'fetch') now.on = 'refs/heads/b1'
+
+      return git(args, cwd)
+    },
+  })
+  const ui = await open($, w)
+  await confirmMerge(ui, w)
+  expect(await says(ui, `${DONE} Your checkout stays as it is: it changed branches meanwhile.`)).toBeDefined()
+  expect(changes(w)).toEqual([])
+  await ui.unmount()
+})
+
+test('a default branch whose name reads as an option is never given to git', async ($, on) => {
+  const w = world(on, {
+    store: DELETING, git: checkout().git,
+    gh: args => args[0] === 'repo' ? { stdout: JSON.stringify({ ...REPO, defaultBranchRef: { name: '-f' } }) }
+      : mergeOf(merged(12, { baseRefName: '-f', headRefOid: HEAD, mergeCommit: { oid: MERGE } }))?.(args),
+  })
+  const ui = await open($, w)
+  await confirmMerge(ui, w)
+  expect(await says(ui, `${DONE} Your checkout stays as it is: the default branch's name isn't one git takes.`)).toBeDefined()
+  expect(changes(w)).toEqual([])
+  await ui.unmount()
+})
+
+test('a session being started keeps the checkout, and so does one that has just begun', async ($, on) => {
+  let answer = (_: Answer) => {}
+  const slow = new Promise<Answer>(resolve => { answer = resolve })
+  const w = world(on, { store: DELETING, gh: mergeOf(MERGED), git: checkout().git, desktop: () => slow })
+  const ui = await open($, w)
+  const pressed = ui.press({ key: 'review-13' })
+  await w.clock.settle()
+  await confirmMerge(ui, w)
+  expect(await says(ui, `${DONE} Your checkout stays as it is: a session is being started.`)).toBeDefined()
+  answer(DESKTOP)
+  await pressed
+  await confirmMerge(ui, w)
+  expect(await says(ui, `${DONE} Your checkout stays as it is: the panel has just started a session in it.`)).toBeDefined()
+  expect(changes(w)).toEqual([])
+  // By then the session is listed if it's still at work.
+  await w.clock.advance(60_000)
+  await confirmMerge(ui, w)
+  expect(await says(ui, TIDY)).toBeDefined()
+  await ui.unmount()
+})
 
 test('a session that begins during the fetch keeps the checkout as it is', async ($, on) => {
   let isBusy = false
@@ -2300,7 +2356,7 @@ test('a switch that stops part-way is not called untouched', async ($, on) => {
   })
   const ui = await open($, w)
   await confirmMerge(ui, w)
-  expect((await says(ui, `${DONE} Couldn't finish the switch of your checkout to main (git-panel: $.process.run: timed out). See what git status says there.`))?.props.color).toBe('success')
+  expect((await says(ui, `${DONE} Couldn't finish the switch of your checkout to main (git-panel: $.process.run: timed out). See what git status says there.`))?.props.color).toBe('warning')
   expect(changes(w).map(args => args[0])).toEqual(['fetch', 'switch'])
   await ui.unmount()
 })
