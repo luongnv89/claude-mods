@@ -124,6 +124,7 @@ It forces nothing. It leaves the checkout as it is, and says why, when:
 - a session on this computer is at work in it or waits for you there, or the panel can't tell. It asks `claude agents --json`, which knows the sessions of the Claude account in use, and waits a minute after it started one there itself;
 - it's on no branch, or another worktree has the default branch;
 - there is no local default branch, or it follows no remote, has commits of its own, or can't be brought up to the merge;
+- the default branch no longer has one of the submodules that the checkout has, or the panel can't tell;
 - the pull request was merged into another branch than the default one;
 - git refuses the switch, for instance because it would overwrite an ignored file. The local default branch may be up to date by then.
 

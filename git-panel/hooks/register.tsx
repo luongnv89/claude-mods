@@ -439,6 +439,8 @@ async function tidy($: $, root: string, repo: Repo, sent: Sent, notice: Notice):
         // A switch that is cut short would leave the files half changed.
         cwd: root, timeoutMs: args[0] === 'switch' ? 600_000 : 60_000, env: { GIT_TERMINAL_PROMPT: '0' },
       })
+      // A part of an answer must not be read as the whole of it.
+      if (ran.isStdoutTruncated) return { code: null, stdout: '', reason: "git's answer is too long" }
 
       return { code: ran.exitCode, stdout: ran.stdout, reason: gitReason(ran.stderr) || `git exited with ${ran.exitCode}` }
     } catch (error) {

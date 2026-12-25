@@ -51,7 +51,7 @@ const prList = (prs: ReturnType<typeof pr>[], args: string[]) => {
 }
 
 type Answer = { text: string; isError?: true } | { deny: string }
-type Ran = { exitCode?: number; stdout?: string; stderr?: string }
+type Ran = { exitCode?: number; stdout?: string; stderr?: string; isStdoutTruncated?: boolean }
 type World = {
   /** Where the chat's shell is, and its project; the same folder unless told apart. */
   cwd?: string
@@ -158,8 +158,8 @@ function world(on: On, w: World = {}) {
   })
   on('process.run', async (_, e) => {
     const argv = [...e.argv]
-    const answer = (stdout: string, exitCode = 0, stderr = '') => ({
-      value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
+    const answer = (stdout: string, exitCode = 0, stderr = '', isStdoutTruncated = false) => ({
+      value: { exitCode, stdout, stderr, isStdoutTruncated, isStderrTruncated: false },
     })
     if (argv[0] === 'git') {
       const cwd = e.init?.cwd ?? ''
@@ -167,7 +167,7 @@ function world(on: On, w: World = {}) {
       gits.push(argv.slice(1))
       const own = w.git?.(argv.slice(1), cwd)
       if (own === 'hangs') return { deny: 'timed out' }
-      if (own) return answer(own.stdout ?? '', own.exitCode ?? 0, own.stderr ?? '')
+      if (own) return answer(own.stdout ?? '', own.exitCode ?? 0, own.stderr ?? '', own.isStdoutTruncated)
       if (argv[1] === 'remote') {
         const own = w.remotes?.(cwd) ?? remote('git@github.com:acme/app.git')
 
@@ -2044,7 +2044,7 @@ function checkout(told: Record<string, Ran | 'hangs'> = {}) {
         ? { stdout: 'refs/heads/main\trefs/remotes/origin/main\torigin\trefs/heads/main\t\n' }
         : { stdout: `${HEAD}\t\n` }
     }
-    if (args[0] === 'merge-base') return {}
+    if (args[0] === 'merge-base' || args[0] === 'diff-tree') return {}
     if (args[0] === 'status' && !line.includes('exclude')) return {}
     if (args[0] === 'fetch') {
       if (line.endsWith(':refs/heads/main')) now.isMainNew = true
@@ -2062,7 +2062,7 @@ function checkout(told: Record<string, Ran | 'hangs'> = {}) {
 const mergeOf = (view: string): World['gh'] => args => (args[0] === 'pr' && args[1] === 'view' ? { stdout: view } : undefined)
 /** What git was told that could change a branch or a file of the checkout. */
 const changes = (w: ReturnType<typeof world>) =>
-  w.gits.filter(args => !['rev-parse', 'remote', 'status', 'symbolic-ref', 'for-each-ref', 'merge-base'].includes(args[0] ?? '')
+  w.gits.filter(args => !['rev-parse', 'remote', 'status', 'symbolic-ref', 'for-each-ref', 'merge-base', 'diff-tree'].includes(args[0] ?? '')
     && !(args[0] === 'fetch' && args.at(-1)?.includes(':refs/remotes/')))
 const FORCE = /^(?:-[fDC]|--force.*|--hard|--discard-changes|--ignore-other-worktrees|\+.*|reset|clean|stash|checkout|pull)$/
 const DONE = 'Merged #12 and deleted its branch.'
@@ -2166,6 +2166,8 @@ const IN_USE = 'a session is at work in it, or waits for you there'
 const UNREAD = "couldn't tell whether a session is at work in it"
 const MAIN = 'refs/heads/main\t'
 const OF_MAIN = 'worktreepath) refs/heads/main'
+const GONE = 'diff-tree -r --raw --no-renames --ignore-submodules=none --diff-filter=DT HEAD refs/remotes/origin/main'
+const NONE = '0'.repeat(40)
 for (const [what, more, why] of [
   ['has uncommitted files', { git: checkout({ status: { stdout: ' M a.ts\n' } }).git }, 'it has uncommitted or untracked files'],
   ['has untracked files', { git: checkout({ 'status --porcelain --untracked-files=normal --ignore-submodules=none': { stdout: '?? .idd/\n' } }).git }, 'it has uncommitted or untracked files'],
@@ -2198,6 +2200,9 @@ for (const [what, more, why] of [
   ["has a session whose folder can't be looked up", { agents: atWork({ cwd: '/broken', status: 'busy' }), files: ['/broken'] }, UNREAD],
   ["can't be looked into", { git: checkout({ '--git-path': { exitCode: 128, stderr: 'fatal: odd' } }).git }, "git couldn't look into it (fatal: odd)"],
   ["can't compare the default branch", { git: checkout({ '--is-ancestor refs/heads/main': { exitCode: 128 } }).git }, "couldn't compare main with origin's"],
+  ['has a submodule that the default branch replaced', { git: checkout({ [GONE]: { stdout: `:100644 000000 ${HEAD} ${NONE} D\ta.ts\n:160000 100644 ${HEAD} ${MERGE} T\tsub\n` } }).git }, 'main no longer has one of its submodules'],
+  ["can't compare its files", { git: checkout({ [GONE]: { exitCode: 128, stderr: 'fatal: bad object' } }).git }, "couldn't compare its files with main's (fatal: bad object)"],
+  ['gets only a part of the comparison', { git: checkout({ [GONE]: { stdout: `:100644 000000 ${HEAD} ${NONE} D\ta.ts\n`, isStdoutTruncated: true } }).git }, "couldn't compare its files with main's (git's answer is too long)"],
   ["doesn't know which commits merged", { gh: mergeOf(merged(12)) }, "GitHub didn't say which commits merged"],
   ["had its branch merged into another one", { gh: mergeOf(merged(12, { baseRefName: 'next', headRefOid: HEAD, mergeCommit: { oid: MERGE } })) }, "the merge isn't into main"],
 ] as [string, World, string][]) {

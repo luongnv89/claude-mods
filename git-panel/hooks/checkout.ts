@@ -121,6 +121,11 @@ export async function tidyCheckout(look: Look, merge: Merge): Promise<Notice | n
   if (!(await isPartOf(git, commit, upstream))) return stays(`the merge isn't in ${main} at ${remote} yet`)
   const isBehind = await isPartOf(git, HEADS + main, upstream)
   if (!isBehind) return stays(isBehind === null ? `couldn't compare ${main} with ${remote}'s` : `the local ${main} has commits that ${remote}'s doesn't`)
+  // A switch deletes the whole folder of a submodule, ignored files included, to put a file in its place.
+  // That is one way for a submodule to go; the checkout stays for all of them.
+  const gone = await git('diff-tree', '-r', '--raw', '--no-renames', '--ignore-submodules=none', '--diff-filter=DT', 'HEAD', upstream)
+  if (gone.code !== 0) return stays(`couldn't compare its files with ${main}'s (${gone.reason})`)
+  if (/^:160000 /m.test(gone.stdout)) return stays(`${main} no longer has one of its submodules`)
 
   // The fetch can take long enough for all of it to change.
   const late = await whyNotNow(look)
