@@ -116,7 +116,12 @@ export type Settings = Record<ButtonField, string> & {
 }
 
 /** The profile being added or changed, as typed, and why it couldn't be saved. */
-export type ProfileDraft = { profile: Profile; isNew: boolean; why: string | null }
+export type ProfileDraft = {
+  profile: Profile
+  /** As it was when it was opened; null for a new one. */
+  old: Profile | null
+  why: string | null
+}
 
 /** What is typed in a field of the settings and not saved, and why it couldn't be. */
 export type Draft = { text: string; why: string | null }

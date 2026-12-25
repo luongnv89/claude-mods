@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 import { deleteBranchArgs, excerpt, fitLabels, hasGitHubRemote, keptBecause } from '../hooks/github'
-import { appliedOf, backgroundArgs, desktopRequest, parseRunning } from '../hooks/launch'
+import { appliedOf, backgroundArgs, desktopRequest, isSameModel, parseRunning } from '../hooks/launch'
 import { ALL, passes, visibleRows } from '../hooks/rows'
 import { isModel, labelProblem, parseSettings, profileProblem, promptProblem } from '../hooks/settings'
 
@@ -2696,9 +2696,35 @@ test('a change to one profile leaves the others, what a newer panel keeps, and w
   w.kept.set('settings', { profiles: [{ ...QUICK, later: 1 }, DEEP], reviewProfile: 'q', other: true })
   await ui.input({ key: 'profile-model', text: 'model-c' })
   expect(w.kept.get('settings')).toEqual({ profiles: [{ ...QUICK, model: 'model-c', later: 1 }, DEEP], reviewProfile: 'q', other: true })
+  // An added one goes last, and leaves the others too.
+  await ui.press({ key: 'add-profile' })
+  expect(await ui.find({ key: 'edit-profile-d' })).toBeUndefined()
+  await ui.input({ key: 'profile-model', text: 'model-e', kind: 'change' })
+  await ui.input({ key: 'profile-name', text: 'New' })
+  const { profiles } = w.kept.get('settings') as { profiles: { id: string; name: string }[] }
+  expect(profiles.map(one => one.name)).toEqual(['Quick', 'Deep', 'New'])
+  await ui.press({ key: `edit-profile-${profiles[2]?.id}` })
+  await ui.press({ key: 'delete-profile' })
   await ui.press({ key: 'edit-profile-d' })
   await ui.press({ key: 'delete-profile' })
   expect(w.kept.get('settings')).toEqual({ profiles: [{ ...QUICK, model: 'model-c', later: 1 }], reviewProfile: 'q', other: true })
+  await ui.unmount()
+})
+
+test('a saved profile changes only what was typed, and one deleted in another session stays deleted', async ($, on) => {
+  const w = world(on, { store: { settings: { profiles: [QUICK] } } })
+  const ui = await open($, w)
+  await ui.press({ key: 'settings' })
+  await ui.press({ key: 'edit-profile-q' })
+  w.kept.set('settings', { profiles: [{ ...QUICK, model: 'model-c' }] })
+  await ui.input({ key: 'profile-name', text: 'Fast' })
+  expect(w.kept.get('settings')).toEqual({ profiles: [{ ...QUICK, name: 'Fast', model: 'model-c' }] })
+  await ui.press({ key: 'edit-profile-q' })
+  w.kept.set('settings', { profiles: [] })
+  await ui.input({ key: 'profile-name', text: 'Slow' })
+  expect(w.kept.get('settings')).toEqual({ profiles: [] })
+  expect(await says(ui, "It's been deleted in another session.")).toBeDefined()
+  expect(w.focused).toEqual(['profile-name', 'edit-profile-q', 'profile-name'])
   await ui.unmount()
 })
 
@@ -2770,7 +2796,7 @@ test('on the desktop, a session starts with the profile, and the panel says what
 for (const [what, answer, text] of [
   ['another model', running('model-c', 'low'), /wasn't applied as it is: it asks for model-a with low thinking, and the app says the session has model-c with low thinking\.$/],
   ['another thinking level', running('model-a', 'medium'), /it asks for model-a with low thinking, and the app says the session has model-a with medium thinking\.$/],
-  ['no thinking level', { text: '{"model":"model-a"}' }, /but the panel can't tell whether the app applied that\.$/],
+  ['no thinking level', { text: '{"model":"model-a"}' }, /and the app says the session has model-a: the panel can't tell whether that's all of it\.$/],
   ['nothing that can be read', { text: 'oops' }, /but the panel can't tell/],
   ['an error', { text: '{"model":"model-a","effort":"low"}', isError: true }, /but the panel can't tell/],
   ['a denial', { deny: 'no' }, /but the panel can't tell/],
@@ -2941,6 +2967,15 @@ test('auto-pilot takes no profile, and asks for none', async ($, on) => {
   expect(w.started).toHaveLength(1)
   expect('model' in (w.started[0] ?? {})).toBe(false)
   await ui.unmount()
+})
+
+test('two names are told to be the same model only as far as they say', () => {
+  for (const [asked, runs, isIt] of [
+    ['model-a', 'Model-A', 'yes'], ['model-a', 'acme-model-a-2', 'yes'], ['model-a-5', 'model-a-5-20260101', 'yes'],
+    ['model-a-5-20260101', 'model-a-5', 'yes'], ['eu.acme.model-a-5-v1:0', 'acme-model-a-5', 'yes'], ['a-5.1', 'acme-a-5-1', 'yes'],
+    ['a[1m]', 'acme-a-5[1m]', 'yes'], ['acme-a-5', 'acme-a-5[1m]', 'unsure'], ['a[1m]', 'acme-a-5', 'unsure'],
+    ['model-a-5', 'model-a-5-6', 'no'], ['model-a-5-6', 'model-a-5', 'no'], ['model-a', 'model-b', 'no'], ['model-a', 'model-ab', 'no'],
+  ] as const) expect([asked, runs, isSameModel(asked, runs)]).toEqual([asked, runs, isIt])
 })
 
 test("a model's short name stands for its full one, and the full one is what is said", () => {

@@ -1,5 +1,5 @@
 // Pure half of the settings: one record in the store that all sessions share.
-import type { ButtonField, Profile, Settings, Work } from '../types'
+import type { ButtonField, Profile, ProfileDraft, Settings, Work } from '../types'
 import { cells } from './github'
 import { WORK } from './launch'
 
@@ -120,15 +120,27 @@ function parseProfiles(kept: unknown): Profile[] {
   })
 }
 
-/** The change that keeps a profile: in its place when it's there already, else last. */
-export function savingProfile(kept: unknown, profile: Profile): Record<string, unknown> {
+/**
+ * The change that keeps a profile as it was typed, or why it can't be kept. Only what was changed in it is
+ * written over what is in the store, where another session may have changed the rest.
+ */
+export function savingProfile(kept: unknown, { profile, old }: Pick<ProfileDraft, 'profile' | 'old'>): Record<string, unknown> | string {
+  const all = parseProfiles(kept)
+  const stored = all.find(one => one.id === profile.id)
+  if (old && !stored) return "It's been deleted in another session."
+  const typed = { ...profile, name: profile.name.trim(), model: profile.model.trim() }
+  const next = { ...typed }
+  for (const field of ['name', 'model', 'effort'] as const) {
+    if (old && stored && typed[field] === old[field]) next[field] = stored[field]
+  }
+  const why = profileProblem(next, all)
+  if (why) return why
   const entries = entriesOf(kept)
-  const isIt = (entry: unknown) => recordOf(entry).id === profile.id
 
   return {
-    profiles: entries.some(isIt)
-      ? entries.map(entry => (isIt(entry) ? { ...recordOf(entry), ...profile } : entry))
-      : [...entries, profile],
+    profiles: stored
+      ? entries.map(entry => (recordOf(entry).id === next.id ? { ...recordOf(entry), ...next } : entry))
+      : [...entries, next],
   }
 }
 

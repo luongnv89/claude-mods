@@ -157,7 +157,7 @@ A profile names a model and a thinking level for the sessions that **Review** an
 - a **model**, written as Claude Code's `--model` takes it. The panel has no list of models and checks only that it can be a name, so a misspelled one is found out only when the session starts;
 - a **thinking level**: low, medium, high, extra high or max.
 
-The model or the thinking level can be left as the usual one, but not both. **Change** opens a profile again, to edit or delete it.
+The model or the thinking level can be left as the usual one, but not both. **Change** opens a profile again, to edit or delete it, one at a time.
 
 **Review starts with** and **Resolve starts with** give each button a profile. With only one profile, a press uses the button's own at once. With more, it asks which one to use for that start, with the button's own first and **No profile** among them. Without a profile, or once it's deleted, a session starts as if there were none. Auto-pilot takes no profile.
 

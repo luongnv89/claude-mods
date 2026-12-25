@@ -21,7 +21,7 @@ import {
 import type { Job } from './launch'
 import { ALL, closersOf, isOpened, isOrder, passes, searchAfter, searchOf, sortLabels, visibleRows } from './rows'
 import {
-  DEFAULTS, EFFORTS, KINDS, deletingProfile, parseSettings, profileProblem, promptProblem, readField, savingProfile,
+  DEFAULTS, EFFORTS, KINDS, deletingProfile, parseSettings, promptProblem, readField, savingProfile,
   startProblem, withChange,
 } from './settings'
 
@@ -129,11 +129,13 @@ async function loadSettings($: $): Promise<Settings> {
 }
 
 /** Answers why a choice couldn't be kept. It is then not taken: the next merge would go by the one in the store. */
-async function changeSettings($: $, change: Partial<Settings> | ((kept: unknown) => Record<string, unknown>)): Promise<string | null> {
+async function changeSettings($: $, change: Partial<Settings> | ((kept: unknown) => Record<string, unknown> | string)): Promise<string | null> {
   let settings: Settings
   try {
     const old = await $.store.get(SETTINGS)
-    const kept = withChange(old, typeof change === 'function' ? change(old) : change)
+    const next = typeof change === 'function' ? change(old) : change
+    if (typeof next === 'string') return next
+    const kept = withChange(old, next)
     await $.store.set(SETTINGS, kept)
     settings = parseSettings(kept)
   } catch (error) {
@@ -163,14 +165,17 @@ async function saveField($: $, field: ButtonField, typed: string) {
   await setDraft($, field, why ? { text: typed, why } : undefined)
 }
 
-const editProfile = ($: $, profileDraft: ProfileDraft | null) => patch($, { profileDraft })
+async function openProfile($: $, profileDraft: ProfileDraft) {
+  await patch($, { profileDraft })
+  focusOn($, 'profile-name')
+}
 
 /** An id of its own from the start, so that saving twice adds one profile. */
 const newProfile = async ($: $): Promise<ProfileDraft> => {
   const at = (await $.clock.now()).toString(36)
   const nth = (await read($, view)).settings.profiles.length
 
-  return { profile: { id: `${at}-${nth}`, name: '', model: '', effort: '' }, isNew: true, why: null }
+  return { profile: { id: `${at}-${nth}`, name: '', model: '', effort: '' }, old: null, why: null }
 }
 
 const typeProfile = ($: $, id: string, change: Partial<Profile>) =>
@@ -180,20 +185,22 @@ const typeProfile = ($: $, id: string, change: Partial<Profile>) =>
       : now
   ))
 
+/** What was pressed goes with it, so the keyboard goes to what comes in its place. */
+const focusOn = ($: $, key: string) => void $.ui.focus({ requestId: PANE, key }).catch(() => undefined)
+
 /** Closes the profile that is open, or says there why it couldn't be saved or deleted. */
-const settleProfile = ($: $, id: string, why: string | null) =>
-  update($, view, now => (
+async function settleProfile($: $, id: string, why: string | null) {
+  await update($, view, now => (
     now.profileDraft?.profile.id === id ? { ...now, profileDraft: why ? { ...now.profileDraft, why } : null } : now
   ))
+  const { settings, profileDraft } = await read($, view)
+  if (profileDraft) return
+  focusOn($, settings.profiles.some(one => one.id === id) ? `edit-profile-${id}` : 'add-profile')
+}
 
 async function saveProfile($: $, id: string) {
-  const draft = (await read($, view)).profileDraft?.profile
-  if (draft?.id !== id) return
-  const profile = { ...draft, name: draft.name.trim(), model: draft.model.trim() }
-  // Another session may have taken the name since.
-  const { profiles } = await loadSettings($)
-  const why = profileProblem(profile, profiles) ?? (await changeSettings($, kept => savingProfile(kept, profile)))
-  await settleProfile($, id, why)
+  const draft = (await read($, view)).profileDraft
+  if (draft?.profile.id === id) await settleProfile($, id, await changeSettings($, kept => savingProfile(kept, draft)))
 }
 
 const deleteProfile = async ($: $, id: string) =>
@@ -1318,7 +1325,7 @@ export const register: Register = on => {
       )
     }
 
-    const profileForm = ({ profile: { id, name, model, effort }, isNew, why }: ProfileDraft) => {
+    const profileForm = ({ profile: { id, name, model, effort }, old, why }: ProfileDraft) => {
       const type = (change: Partial<Profile>) => typeProfile($, id, change)
       const submit = async (change: Partial<Profile>) => {
         await type(change)
@@ -1358,8 +1365,8 @@ export const register: Register = on => {
           />
           {why && <Text color="error">{why}</Text>}
           <Box justifyContent="flex-end" gap="sm">
-            {!isNew && <Button key="delete-profile" label="Delete" onPress={() => deleteProfile($, id)} />}
-            <Button key="cancel-profile" label="Cancel" onPress={() => editProfile($, null)} />
+            {old && <Button key="delete-profile" label="Delete" onPress={() => deleteProfile($, id)} />}
+            <Button key="cancel-profile" label="Cancel" onPress={() => settleProfile($, id, null)} />
             <Button key="save-profile" label="Save" variant="primary" onPress={() => saveProfile($, id)} />
           </Box>
         </Box>
@@ -1383,17 +1390,21 @@ export const register: Register = on => {
                     ? <Text color="error">Can't be used. {startProblem(profile)}</Text>
                     : <Text dimColor wrap="truncate-end">{runsOn(profile)}</Text>}
                 </Box>
-                <Button
-                  key={`edit-profile-${profile.id}`}
-                  label="Change"
-                  onPress={() => editProfile($, { profile, isNew: false, why: null })}
-                />
+                {/* One at a time: another would take the place of what is typed. */}
+                {!profileDraft && (
+                  <Button
+                    key={`edit-profile-${profile.id}`}
+                    label="Change"
+                    onPress={() => openProfile($, { profile, old: profile, why: null })}
+                  />
+                )}
               </Box>
             )
           ))}
-          {profileDraft && !profiles.some(one => one.id === profileDraft.profile.id)
-            ? profileForm(profileDraft)
-            : <Box><Button key="add-profile" label="Add a profile" onPress={async () => editProfile($, await newProfile($))} /></Box>}
+          {profileDraft && !profiles.some(one => one.id === profileDraft.profile.id) && profileForm(profileDraft)}
+          {!profileDraft && (
+            <Box><Button key="add-profile" label="Add a profile" onPress={async () => openProfile($, await newProfile($))} /></Box>
+          )}
           {profiles.length > 0 && PROFILED.map(kind => (
             <Select
               key={`${kind}Profile`}

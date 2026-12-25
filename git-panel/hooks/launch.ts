@@ -92,20 +92,45 @@ export function parseRunning(text: string): Pick<Profile, 'model' | 'effort'> {
   }
 }
 
-/** Whether the short name of a model can stand for the one that runs: `model-a` for `acme-model-a-2`. */
-const isNameOf = (short: string, model: string) => `-${model}-`.toLowerCase().includes(`-${short}-`.toLowerCase())
+/** A model's name in its parts, and what it has in brackets at the end. */
+const partsOf = (model: string) => {
+  const [, base = '', extra = ''] = /^(.*?)(\[[^\]]*\])?$/.exec(model.toLowerCase()) ?? []
+
+  return { parts: base.split(/[-_.:/@]+/).filter(Boolean), extra }
+}
+
+/** Whether one name is in the other, which may then only add to it: a maker, a date, but not a further version. */
+function isWithin(short: string[], long: string[]): boolean {
+  const at = long.findIndex((_, i) => short.length > 0 && short.every((part, j) => long[i + j] === part))
+  const isVersion = (part = '') => /^\d{1,3}$/.test(part)
+
+  return at >= 0 && !(isVersion(short.at(-1)) && isVersion(long[at + short.length]))
+}
+
+/** Whether two names are the same model's, a short one such as `model-a` for `acme-model-a-2` included. */
+export function isSameModel(asked: string, running: string): 'yes' | 'no' | 'unsure' {
+  const [a, b] = [partsOf(asked), partsOf(running)]
+  if (!isWithin(a.parts, b.parts) && !isWithin(b.parts, a.parts)) return 'no'
+
+  return a.extra === b.extra ? 'yes' : 'unsure'
+}
 
 /** What became of a profile, by what the app says the session runs on. */
 export function appliedOf(profile: Profile, running: Pick<Profile, 'model' | 'effort'>): { isApplied: boolean; text: string } {
-  const isOther = (running.model && profile.model && !isNameOf(profile.model, running.model))
-    || (running.effort && profile.effort && running.effort !== profile.effort)
-  const isUntold = (profile.model && !running.model) || (profile.effort && !running.effort)
+  const model = !profile.model ? 'yes' : running.model ? isSameModel(profile.model, running.model) : 'unsure'
+  const effort = !profile.effort || running.effort === profile.effort ? 'yes' : running.effort ? 'no' : 'unsure'
   // Always by its full name, since a short one can stand for several.
   const runs = inWords(running)
-  if (isOther) return { isApplied: false, text: `Profile "${profile.name}" wasn't applied as it is: it asks for ${inWords(profile)}, and the app says the session has ${runs}.` }
-  if (isUntold) return { isApplied: false, text: `Profile "${profile.name}" asks for ${inWords(profile)}, but the panel can't tell whether the app applied that.` }
+  const has = runs && `the app says the session has ${runs}`
+  if (model === 'yes' && effort === 'yes') return { isApplied: true, text: `Profile "${profile.name}"${runs && `: ${runs}`}.` }
+  if (model === 'no' || effort === 'no') {
+    return { isApplied: false, text: `Profile "${profile.name}" wasn't applied as it is: it asks for ${inWords(profile)}, and ${has}.` }
+  }
 
-  return { isApplied: true, text: `Profile "${profile.name}": ${runs}.` }
+  return {
+    isApplied: false,
+    text: `Profile "${profile.name}" asks for ${inWords(profile)}, ${has ? `and ${has}: the panel can't tell whether that's all of it` : "but the panel can't tell whether the app applied that"}.`,
+  }
 }
 
 /**
