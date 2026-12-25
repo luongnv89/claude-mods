@@ -509,7 +509,7 @@ async function askFor($: $, kind: Ask['kind'], number: number, head: string) {
   const list = await read($, listing)
   const pr = list?.prs.find(one => one.number === number)
   const isTidying = isDeleting && !!pr && !!list?.repo && keptBecause(list.repo, list.prs, pr) === null
-  const isBranchToGo = isTidying && !list?.repo?.deletesBranch && !pr?.deletesBranch
+  const isBranchToGo = isTidying && !list?.repo?.deletesBranch
   await update($, view, now => (
     now.busy ? now : { ...now, ask: { kind, number, head, at, isBranchToGo, isTidying }, notice: null }
   ))
@@ -553,7 +553,9 @@ type Fate = Notice & { isGone: boolean }
 async function deleteBranch($: $, { root, prs }: Listing, repo: Repo, merged: Branch, head: string): Promise<Fate> {
   const forge = forgeOf(repo)
   const done = `Merged ${prRef(repo, merged.number)}`
-  const kept = (why: string): Fate => ({ tone: 'good', text: `${done}. Its branch is kept: ${why}.`, isGone: false })
+  // GitLab may still delete it by the merge request's own setting, whatever the panel does.
+  const isKept = merged.deletesBranch ? 'The panel leaves its branch to GitLab' : 'Its branch is kept'
+  const kept = (why: string): Fate => ({ tone: 'good', text: `${done}. ${isKept}: ${why}.`, isGone: false })
   const failed = (why: string): Fate => ({ tone: 'wait', text: `${done}, but couldn't delete its branch: ${why}`, isGone: false })
   const gone: Fate = { tone: 'good', text: `${done}. Its branch was already gone.`, isGone: true }
 
@@ -683,11 +685,8 @@ async function merge($: $, number: number) {
   }
   const fate: Fate | null = !isMerged ? null
     : ask.isBranchToGo ? await deleteBranch($, list, repo, sent, ask.head)
-    // Where the branch is deleted there, by what is said of this one after the merge.
-    : {
-      tone: 'good', text: `Merged ${ref}.`,
-      isGone: (repo.deletesBranch || sent.deletesBranch === true) && keptBecause(repo, list.prs, sent) === null,
-    }
+    // Where GitHub deletes them itself, by what it says of this one after the merge.
+    : { tone: 'good', text: `Merged ${ref}.`, isGone: repo.deletesBranch && keptBecause(repo, list.prs, sent) === null }
   const tidied = fate?.isGone && ask.isTidying ? await tidy($, root, repo, sent, fate) : null
   await patch($, {
     busy: null,
@@ -1124,7 +1123,7 @@ export const register: Register = on => {
       const why = keptBecause(repo, list?.prs ?? [], pr)
       const asking = now.ask?.kind === 'merge' ? now.ask : null
       const checkout = asking?.isTidying && !why && pr.base === repo.defaultBranch ? ` A checkout on it goes back to ${repo.defaultBranch}.` : ''
-      // It can keep a fork's or a protected one.
+      // What it's set to, not what it will do: the panel looks after the merge when it's to delete the branch.
       if (pr.deletesBranch) return `GitLab is set to delete the branch then.${checkout}`
       if (repo.deletesBranch && !pr.isFork) return `GitHub then deletes the branch.${checkout}`
       if (asking?.isBranchToGo && !why) return `the panel then deletes its branch on ${forgeName(repo)}.${checkout}`

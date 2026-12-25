@@ -201,7 +201,7 @@ When no session can be started, the panel says why and nothing runs. In a folder
 For a repo on gitlab.com or on a GitLab of your own, the panel lists its open merge requests (`!12`) and issues (`#7`), and **Merge** and **Close** ask first as on GitHub. Search, sort, the label and opened filters, and the settings for a branch and your checkout after a merge work the same. What differs:
 
 - **Merge** goes by the project's and the merge request's own settings for the method and squashing. GitLab refuses it if the branch changed since the list was read, and the panel sends none when GitLab didn't say which commit it listed.
-- **Whether GitLab deletes the branch** itself is set on each merge request, and the question says so. Otherwise the panel does what you chose for after a merge.
+- **Whether GitLab deletes the branch** itself is told of each merge request, and the question says so. With **Delete the branch**, the panel still looks after the merge and deletes the branch if it's there.
 - **A merge request's state** is the one thing GitLab says stands in the way of its merge: ready, checks running, needs review, conflicts, changes requested, pipeline must pass, open threads, needs rebase, blocked, draft, or not checked yet. The status filter and sort use those.
 - **Review**, **Resolve** and **Auto-pilot** aren't there, with your own prompts neither: the IDD skills work with GitHub only.
 - **The PR filter** of the issues isn't there: GitLab's list doesn't say which merge requests close an issue.

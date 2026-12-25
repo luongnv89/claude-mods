@@ -3274,21 +3274,50 @@ for (const [name, answer, says] of [
   })
 }
 
-test('on GitLab, a fork\'s branch is kept, and one that GitLab itself deletes is left to it', async ($, on) => {
-  const w = world(on, onLab(args => endpointOf(args).includes('/merge_requests?')
-    ? { stdout: JSON.stringify([mr(12, { source_project_id: 78 }), mr(13, { force_remove_source_branch: true })]) }
-    : endpointOf(args).endsWith('/merge_requests/13') ? { stdout: JSON.stringify(mr(13, { state: 'merged', force_remove_source_branch: true })) } : undefined,
-  { ...DELETES, git: args => args[0] === 'symbolic-ref' ? { stdout: 'refs/heads/b13\n' } : args[0] === 'for-each-ref' ? { stdout: '' } : undefined }))
+/** Two merge requests: 12 from a fork, and 13 whose branch GitLab is set to delete itself. */
+const withFlag = (more: World, after: (path: string) => Ran | undefined = () => undefined) => onLab(args => after(endpointOf(args)) ?? (
+  isWrite(args) ? undefined
+    : endpointOf(args).includes('/merge_requests?') && !endpointOf(args).includes('_branch=')
+      ? { stdout: JSON.stringify([mr(12, { source_project_id: 78 }), mr(13, { force_remove_source_branch: true })]) }
+    : endpointOf(args).endsWith('/merge_requests/13') ? { stdout: JSON.stringify(mr(13, { state: 'merged', force_remove_source_branch: true })) }
+    : undefined), more)
+const ON_13 = { ...DELETES, git: (args: string[]) => args[0] === 'symbolic-ref' ? { stdout: 'refs/heads/b13\n' } : args[0] === 'for-each-ref' ? { stdout: '' } : undefined }
+const BRANCH_13 = 'projects/77/repository/branches/b13'
+
+test("on GitLab, a fork's branch is kept", async ($, on) => {
+  const w = world(on, withFlag(DELETES))
   const ui = await open($, w)
   await ui.press({ key: 'merge-12' })
   expect(await ui.find({ type: 'Text', text: /the branch is kept: it's in a fork/ })).toBeDefined()
-  await ui.press({ key: 'merge-13' })
-  expect(await ui.find({ type: 'Text', text: /GitLab is set to delete the branch then. A checkout on it goes back to main/ })).toBeDefined()
-  await w.clock.advance(1000)
-  await ui.press({ key: 'confirm-merge-13' })
-  expect(labWrites(w).length).toBe(1)
-  // The checkout is looked at then too.
-  expect(await ui.find({ type: 'Text', text: /^Merged !13. Your checkout stays as it is/ })).toBeDefined()
+  await ui.unmount()
+})
+
+for (const [name, after, says, deletes] of [
+  ['is there still', () => undefined, /^Merged !13 and deleted its branch. Your checkout stays as it is/, 1],
+  ['is gone', (path: string) => path === BRANCH_13 ? { exitCode: 1, stderr: 'glab: 404 Branch Not Found (HTTP 404)' } : undefined,
+    /^Merged !13. Its branch was already gone. Your checkout stays as it is/, 0],
+  ['is used by another', (path: string) => path.includes('target_branch=b13') ? { stdout: JSON.stringify([mr(14, { target_branch: 'b13' })]) } : undefined,
+    'Merged !13. The panel leaves its branch to GitLab: !14 uses it too.', 0],
+] as const) {
+  test(`a branch that GitLab is set to delete itself is looked at after the merge, when it ${name}`, async ($, on) => {
+    const w = world(on, withFlag(ON_13, after))
+    const ui = await open($, w)
+    await ui.press({ key: 'merge-13' })
+    expect(await ui.find({ type: 'Text', text: /GitLab is set to delete the branch then. A checkout on it goes back to main/ })).toBeDefined()
+    await w.clock.advance(1000)
+    await ui.press({ key: 'confirm-merge-13' })
+    expect(await ui.find({ type: 'Text', text: says })).toBeDefined()
+    expect(labWrites(w).filter(args => args.includes('DELETE')).length).toBe(deletes)
+    await ui.unmount()
+  })
+}
+
+test('with the branch kept by the panel, one that GitLab is set to delete itself is left alone', async ($, on) => {
+  const w = world(on, withFlag({}))
+  const ui = await open($, w)
+  await confirm(ui, w, 'merge-13')
+  expect(await ui.find({ type: 'Text', text: 'Merged !13.' })).toBeDefined()
+  expect(labCalls(w).some(args => endpointOf(args).includes('/repository/branches/'))).toBe(false)
   await ui.unmount()
 })
 

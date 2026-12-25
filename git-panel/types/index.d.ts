@@ -21,7 +21,7 @@ export type Branch = {
   base: string
   /** Whether `ref` is another repo's branch; null when GitHub didn't tell. */
   isFork: boolean | null
-  /** On GitLab, which decides that for each: whether it deletes `ref` itself once it's merged. */
+  /** On GitLab, which says that of each: whether it's set to delete `ref` itself once it's merged. */
   deletesBranch?: boolean
 }
 
