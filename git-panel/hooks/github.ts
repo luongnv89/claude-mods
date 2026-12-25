@@ -42,6 +42,12 @@ export const closeArgs = (repo: Repo, number: number) => [
   'issue', 'close', String(number), ...repoFlag(repo),
 ]
 
+/** Has gh open a page in the browser: a row's, or without one the repo's. */
+export const pageArgs = (repo: Repo, tab: 'prs' | 'issues', number?: number) =>
+  number === undefined
+    ? ['repo', 'view', repo.url.replace(/^https?:\/\//, ''), '--web']
+    : [tab === 'prs' ? 'pr' : 'issue', 'view', String(number), ...repoFlag(repo), '--web']
+
 /** A branch of the repo itself, by GitHub's API. Its name is anyone's text, so each part is encoded. */
 const refArgs = (repo: Repo, collection: 'ref' | 'refs', ref: string) => [
   '--hostname', repo.url.replace(/^https?:\/\//, '').split('/')[0] ?? '',

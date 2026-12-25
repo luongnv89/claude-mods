@@ -4,6 +4,8 @@ import type { TestBody } from 'claude-code/testing'
 
 import { deleteBranchArgs, excerpt, fitLabels, hasGitHubRemote, keptBecause } from '../hooks/github'
 import { appliedOf, backgroundArgs, desktopRequest, isSameModel, parseRunning } from '../hooks/launch'
+import { KEYS, neighborOf, rowOf, stepFrom } from '../hooks/keys'
+import { register } from '../hooks/register'
 import { ALL, passes, visibleRows } from '../hooks/rows'
 import { isModel, labelProblem, parseSettings, profileProblem, promptProblem } from '../hooks/settings'
 
@@ -75,6 +77,8 @@ type World = {
   status?: 'busy' | 'waiting'
   /** What earlier sessions kept, or a store that can be neither read nor written. */
   store?: Record<string, unknown> | 'locked'
+  /** Holds back what the store answers, while it gives a promise. */
+  slowStore?: () => Promise<void> | undefined
   /** What `git remote -v` prints in a folder; on github.com unless told otherwise. */
   remotes?: (cwd: string) => string | Promise<string>
   /** What githubstatus.com answers: an indicator, a whole answer, or nothing at all. */
@@ -106,7 +110,11 @@ function world(on: On, w: World = {}) {
   mock.env(on, { HOME: '/home/me' })
   // Played here rather than by `mock.store`, so that a test can look into it.
   const kept = new Map(Object.entries(w.store === 'locked' ? {} : (w.store ?? {})))
-  on('store.get', (_, e) => (w.store === 'locked' ? { deny: 'locked' } : { value: kept.get(e.key) }))
+  on('store.get', (_, e) => {
+    const answer = w.store === 'locked' ? { deny: 'locked' } : { value: kept.get(e.key) }
+
+    return w.slowStore?.()?.then(() => answer) ?? answer
+  })
   on('store.set', (_, e) => {
     if (w.store === 'locked') return { deny: 'locked' }
     kept.set(e.key, e.value)
@@ -400,7 +408,8 @@ for (const [how, desktop, reason] of [
     expect(await ui.find({ type: 'Text', text: reason })).toBeDefined()
     expect(w.background).toEqual([])
     expect(w.prompts).toEqual([])
-    // The folder it had claimed is free again, and so is the button.
+    // The folder it had claimed is free again, and so is the button, once a held key would have been let go.
+    await w.clock.advance(5000)
     await ui.press({ key: 'review-12' })
     expect(w.started.map(worktreeAsked)).toEqual(['left to the app', 'left to the app'])
     await ui.unmount()
@@ -433,6 +442,10 @@ for (const [how, refusal] of [['an error', { text: REFUSAL, isError: true }], ['
     expect(w.prompts).toEqual([])
 
     // Again: the new card takes the old one's place. Nothing started, so the folder is still free.
+    // Not at once: a key held down makes one card, not one for each repeat.
+    await ui.press({ key: 'review-12' })
+    expect(w.started).toHaveLength(2)
+    await w.clock.advance(5000)
     await ui.press({ key: 'review-12' })
     expect(w.started.slice(2).map(e => [e.tool, e.initiation ?? e.task_id, worktreeAsked(e)])).toEqual([
       [START_TOOL, 'user_asked', 'left to the app'],
@@ -795,8 +808,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.press({ key: 'check-9' })
     expect((await ui.find({ key: 'autopilot-start' }))?.props.label).toBe('Start 3')
     await ui.press({ key: 'check-8' })
-    expect((await ui.find({ key: 'check-8' }))?.props.label).toBe('☐ Check')
-    expect((await ui.find({ key: 'check-9' }))?.props.label).toBe('☑ Checked')
+    expect((await ui.find({ key: 'check-8' }))?.text).toBe('☐ Check')
+    expect((await ui.find({ key: 'check-9' }))?.text).toBe('☑ Checked')
     expect((await ui.find({ key: 'autopilot-start' }))?.props.label).toBe('Start 2')
     await ui.press({ key: 'autopilot-start' })
 
@@ -828,14 +841,15 @@ test('when auto-pilot cannot start, the panel says why and the issues stay check
   await ui.press({ key: 'autopilot-start' })
 
   expect(await ui.find({ type: 'Text', text: /^No session started for #7: not now$/ })).toBeDefined()
-  expect((await ui.find({ key: 'check-7' }))?.props.label).toBe('☑ Checked')
+  expect((await ui.find({ key: 'check-7' }))?.text).toBe('☑ Checked')
+  await w.clock.advance(5000)
   await ui.press({ key: 'autopilot-start' })
   expect(w.started).toHaveLength(2)
 
   await ui.press({ key: 'autopilot-cancel' })
   expect(await ui.find({ key: 'resolve-7' })).toBeDefined()
   await ui.press({ key: 'autopilot' })
-  expect((await ui.find({ key: 'check-7' }))?.props.label).toBe('☐ Check')
+  expect((await ui.find({ key: 'check-7' }))?.text).toBe('☐ Check')
   await ui.unmount()
 })
 
@@ -942,6 +956,8 @@ test('issues checked in one repo are never sent to another, whenever the panel m
   // Start pressed at each step of the refresh that brings the other repo.
   for (let steps = 0; steps < 400; steps += 4) {
     name = 'app'
+    // Else each Start would only repeat the one before.
+    await w.clock.advance(5000)
     await ui.press({ key: 'refresh' })
     await ui.press({ key: 'autopilot' })
     await ui.press({ key: 'check-7' })
@@ -1268,7 +1284,8 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     expect((await ui.find({ key: 'tab-prs' }))?.props.label).toBe('Pull requests 3')
 
     await ui.press({ key: 'clear-search' })
-    expect(w.focused).toEqual(['search-prs'])
+    // On a button, where the next key is a key and not text.
+    expect(w.focused).toEqual(['tab-prs'])
     expect(await rowsOf(ui)).toEqual([1, 2, 3])
     expect(await fieldOf(ui, 'prs')).toBe('')
     expect(await ui.find({ key: 'clear-search' })).toBeUndefined()
@@ -2497,7 +2514,7 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     await $.session.start({ ...START, surface })
     await w.clock.settle()
     let ui = await $.ui.mount({ ...PANE, surface })
-    const labelOf = async (key: string) => (await ui.find({ key }))?.props.label
+    const labelOf = async (key: string) => (await ui.find({ key }))?.text
     await ui.press({ key: 'settings' })
 
     // Typed only: nothing is kept until it's saved.
@@ -2555,7 +2572,7 @@ for (const [what, field, text, why] of [
     expect(await says(ui, why)).toBeUndefined()
     await ui.press({ key: `cancel-${field}` })
     expect((await ui.find({ key: field }))?.props.value).toBe('')
-    expect(w.focused).toEqual([field])
+    expect(w.focused).toEqual(['settings', field])
     await ui.unmount()
   })
 }
@@ -2592,7 +2609,7 @@ test('a label or a prompt that cannot be saved stays in its field, and the butto
   await ui.input({ key: 'reviewLabel', text: 'Look!', kind: 'change' })
   expect(await says(ui, /^Couldn't save the setting: /)).toBeUndefined()
   await ui.press({ key: 'settings' })
-  expect((await ui.find({ key: 'review-12' }))?.props.label).toBe('Review')
+  expect((await ui.find({ key: 'review-12' }))?.text).toBe('Review')
   await ui.unmount()
 })
 
@@ -2613,9 +2630,9 @@ for (const [what, store, why] of [
 
 test('a kept label that cannot be shown leaves the button its own name', async ($, on) => {
   const ui = await open($, world(on, { store: { settings: { reviewLabel: 'x'.repeat(99), resolveLabel: 5, autopilotLabel: 'Go' } } }))
-  expect((await ui.find({ key: 'review-12' }))?.props.label).toBe('Review')
+  expect((await ui.find({ key: 'review-12' }))?.text).toBe('Review')
   await ui.press({ key: 'tab-issues' })
-  expect((await ui.find({ key: 'resolve-7' }))?.props.label).toBe('Resolve')
+  expect((await ui.find({ key: 'resolve-7' }))?.text).toBe('Resolve')
   expect((await ui.find({ key: 'autopilot' }))?.props.label).toBe('Go')
   await ui.unmount()
 })
@@ -2724,7 +2741,7 @@ test('a saved profile changes only what was typed, and one deleted in another se
   await ui.input({ key: 'profile-name', text: 'Slow' })
   expect(w.kept.get('settings')).toEqual({ profiles: [] })
   expect(await says(ui, "It's been deleted in another session.")).toBeDefined()
-  expect(w.focused).toEqual(['profile-name', 'edit-profile-q', 'profile-name'])
+  expect(w.focused).toEqual(['settings', 'profile-name', 'edit-profile-q', 'profile-name'])
   await ui.unmount()
 })
 
@@ -2867,10 +2884,15 @@ test('with more than one profile, a press asks which, the assigned one first, fo
   const settings = { profiles: [QUICK, DEEP], reviewProfile: 'd' }
   const w = world(on, { store: { settings }, desktop: DESKTOP, running: running('model-a', 'low') })
   const ui = await open($, w)
-  const offered = async () => (await ui.findAll({ type: 'Button' })).filter(one => String(one.key).startsWith('pick-')).map(one => one.props.label)
+  const offered = async () => (await ui.findAll({ type: 'Button' })).filter(one => String(one.key).startsWith('pick-')).map(one => one.text)
   await ui.press({ key: 'review-12' })
   expect(w.started).toEqual([])
   expect(await offered()).toEqual(['Deep', 'Quick', 'No profile'])
+  // By name, each says what it starts, and Cancel what it takes back.
+  const named = async (key: string) => (await ui.find({ key }))?.props.label
+  expect(await named('pick-review-12-d')).toBe('Review #12 with Deep')
+  expect(await named('pick-review-12-none')).toBe('Review #12 with no profile')
+  expect(await ui.find({ key: 'cancel-review-12' })).toMatchObject({ text: 'Cancel', props: { label: 'Cancel review of #12' } })
   // A double click is not a choice.
   await ui.press({ key: 'pick-review-12-d' })
   expect(w.started).toEqual([])
@@ -2983,4 +3005,803 @@ test("a model's short name stands for its full one, and the full one is what is 
   expect(appliedOf(QUICK, { model: 'vendor-model-ab', effort: 'low' }).isApplied).toBe(false)
   expect(appliedOf({ ...QUICK, effort: '' }, { model: 'model-a', effort: 'max' }).isApplied).toBe(true)
   expect(parseRunning('{"model":"a\\u001b[31m b","effort":7}')).toEqual({ model: '', effort: '' })
+})
+
+/** The keys of the buttons drawn now, and which button each presses. Two on one key fail: the engine would drop one. */
+const keysOf = async (ui: Ui) => {
+  const keyed = (await ui.findAll({ type: 'Button' })).filter(one => one.props.hotkey !== undefined).map(one => [String(one.props.hotkey), String(one.key)] as const)
+  expect(new Set(keyed.map(([key]) => key)).size).toBe(keyed.length)
+
+  return Object.fromEntries(keyed)
+}
+/** Presses the button that has this key now, as the engine would; no button, no press. */
+const hit = async (ui: Ui, key: string) => {
+  const button = (await keysOf(ui))[key]
+  if (button) await ui.press({ key: button })
+
+  return button
+}
+const marked = async (ui: Ui) => (await ui.findAll({ type: 'Text', text: /^▸ #/ })).map(one => /#(\d+)/.exec(one.text)?.[1])
+const HEADER_KEYS = { '?': 'keys', ',': 'settings', r: 'refresh', g: 'open-repo' }
+const LIST_KEYS = { ...HEADER_KEYS, 1: 'tab-prs', 2: 'tab-issues', j: 'next-row', k: 'previous-row' }
+
+for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+  test(`the keys select a row, act on it alone and merge only by another key, on ${surface}`, async ($, on) => {
+    const w = world(on)
+    const ui = await open($, w, surface)
+    // Nothing is chosen for the person: no key acts on a row yet.
+    expect(await marked(ui)).toEqual([])
+    expect(await keysOf(ui)).toEqual(LIST_KEYS)
+
+    await hit(ui, 'j')
+    expect(await marked(ui)).toEqual(['12'])
+    expect(await keysOf(ui)).toEqual({ ...LIST_KEYS, a: 'review-12', m: 'merge-12', o: 'open-12' })
+    await hit(ui, 'j')
+    await hit(ui, 'j')
+    expect(await marked(ui)).toEqual(['13'])
+    await hit(ui, 'k')
+    expect(await marked(ui)).toEqual(['12'])
+    expect(w.focused).toEqual(['merge-12', 'merge-13', 'merge-13', 'merge-12'])
+
+    // Held down, the key that asked finds nothing more to press.
+    await hit(ui, 'm')
+    for (let i = 0; i < 5; i++) {
+      await w.clock.advance(1000)
+      expect(await hit(ui, 'm')).toBeUndefined()
+    }
+    expect(w.acts()).toEqual([])
+    expect(await keysOf(ui)).toEqual({ ...LIST_KEYS, n: 'cancel-12', y: 'confirm-merge-12' })
+    await hit(ui, 'y')
+    expect(w.acts().map(argv => argv[3])).toEqual(['12'])
+    // The next row takes its place.
+    expect(await marked(ui)).toEqual(['13'])
+    expect(w.focused.at(-1)).toBe('merge-13')
+
+    await hit(ui, '2')
+    expect(await marked(ui)).toEqual([])
+    await hit(ui, 'j')
+    expect(await keysOf(ui)).toEqual({ ...LIST_KEYS, p: 'autopilot', a: 'resolve-7', c: 'close-7', o: 'open-7' })
+    await hit(ui, 'c')
+    await w.clock.advance(1000)
+    expect(await hit(ui, 'c')).toBeUndefined()
+    expect(w.acts()).toHaveLength(1)
+    await hit(ui, 'y')
+    expect(w.acts()[1]?.slice(1, 4)).toEqual(['issue', 'close', '7'])
+    // No row is left to go to.
+    expect(w.focused.at(-1)).toBe('tab-issues')
+    await ui.unmount()
+  })
+}
+
+test('a question puts the keyboard on Cancel, never on Confirm, and Cancel puts it back', async ($, on) => {
+  const w = world(on)
+  const ui = await open($, w)
+  await ui.press({ key: 'merge-13' })
+  expect(await marked(ui)).toEqual(['13'])
+  expect(w.focused).toEqual(['cancel-13'])
+  expect(await ui.find({ key: 'cancel-13' })).toMatchObject({ text: 'Cancel', props: { label: 'Cancel merge of #13' } })
+  // Enter, held down, then only takes the question back.
+  await w.clock.advance(1000)
+  await ui.press({ key: 'cancel-13' })
+  expect(w.focused).toEqual(['cancel-13', 'merge-13'])
+  expect(w.acts()).toEqual([])
+  await hit(ui, 'm')
+  await hit(ui, 'n')
+  expect(await ui.find({ key: 'confirm-merge-13' })).toBeUndefined()
+  expect(w.focused.filter(one => one?.startsWith('confirm'))).toEqual([])
+  await ui.unmount()
+})
+
+type Drawn = { props?: Record<string, unknown>; onPress?: () => Promise<unknown>; children?: unknown }
+type Handler = (engine: unknown, e: unknown, next?: unknown) => Promise<unknown>
+
+/** The panel on an engine played by hand, since a mounted one lets no test hear a scroll: where a press takes it. */
+async function handPlayed(settings: object) {
+  const went: string[] = []
+  const state = new Map<string, { value: unknown; version: number }>()
+  const answers: Record<string, (...args: never[]) => unknown> = {
+    'state.get': ({ key }: { key: string }) => state.get(key) ?? { value: undefined, version: 0 },
+    'state.set': ({ key }: { key: string }, value: unknown) => {
+      const version = (state.get(key)?.version ?? 0) + 1
+      state.set(key, { value, version })
+
+      return { isSet: true, version }
+    },
+    'store.get': () => settings,
+    'clock.now': () => Date.parse('2026-01-03T00:00:00Z'),
+    'session.cwd': () => '/work/app',
+    'ui.open': () => ({ isPlaced: true }),
+    'ui.panes': () => [],
+    'ui.focus': ({ key }: { key: string }) => void went.push(key),
+    'ui.scroll': ({ to }: { to: { key: string } }) => void went.push(to.key),
+    'process.run': (argv: string[]) => ({
+      exitCode: 0, stderr: '',
+      stdout: argv[0] === 'git' ? '/work/app' : argv[1] === 'repo' ? JSON.stringify(REPO)
+        : argv[1] === 'pr' ? prList([pr(12)], argv) : argv[1] === 'issue' ? JSON.stringify([issue(7)]) : '',
+    }),
+  }
+  const engine = (path: string[]): unknown => new Proxy(() => undefined, {
+    get: (_, name) => engine([...path, String(name)]),
+    apply: (_, __, args) => (path.join('.') === 'ui.resolve' ? new Proxy({}, { get: (_, name) => name }) : Promise.resolve(answers[path.join('.')]?.(...(args as never[])))),
+  })
+  const hooks = new Map<string, Handler>()
+  register(((event: string, ...rest: unknown[]) => void hooks.set(event, rest.at(-1) as Handler)) as never, {} as never)
+  const settle = async () => { for (let i = 0; i < 500; i++) await Promise.resolve() }
+  await hooks.get('command.run')?.(engine([]), { args: '' })
+  await settle()
+
+  return async (key: string) => {
+    const find = (node: unknown): Drawn | undefined => {
+      if (Array.isArray(node)) return node.map(find).find(Boolean)
+      const one = node as Drawn | null | undefined
+
+      return one?.props?.key === key ? one : one?.children ? find(one.children) : undefined
+    }
+    const button = find(await hooks.get('ui.render')?.(engine([]), { ...PANE, surface: 'desktop' }))
+    went.length = 0
+    expect(button?.onPress).toBeDefined()
+    await button?.onPress?.()
+    await settle()
+
+    return went.join(' ')
+  }
+}
+
+test('a question brings its whole row into view, once Cancel is drawn, as does the choice of a profile', async () => {
+  const press = await handPlayed({ profiles: [QUICK, DEEP] })
+  expect(await press('merge-12')).toBe('cancel-12 row-12')
+  expect(await press('cancel-12')).toBe('merge-12')
+  expect(await press('review-12')).toBe('cancel-review-12 row-12')
+  await press('tab-issues')
+  expect(await press('close-7')).toBe('cancel-7 row-7')
+  await press('cancel-7')
+  expect(await press('resolve-7')).toBe('cancel-resolve-7 row-7')
+})
+
+test('a second press too soon keeps the question and the row', async ($, on) => {
+  const w = world(on)
+  const ui = await open($, w)
+  await ui.press({ key: 'merge-12' })
+  await hit(ui, 'y')
+  expect(w.acts()).toEqual([])
+  expect(await marked(ui)).toEqual(['12'])
+  expect(w.focused).toEqual(['cancel-12'])
+  await ui.unmount()
+})
+
+for (const [how, answer, notice] of [
+  ['refused', { exitCode: 1, stderr: 'Head branch was modified' }, /^Can't merge #12/],
+  ['accepted but waiting', {}, /^Merge of #12 accepted/],
+] as const) {
+  test(`a merge that is ${how} selects its row again, so that another try is for the same one`, async ($, on) => {
+    const w = world(on, {
+      gh: args => (args[0] !== 'pr' ? undefined : args[1] === 'merge' ? answer : args[1] === 'view' ? { stdout: '{"state":"OPEN"}' } : undefined),
+    })
+    const ui = await open($, w)
+    for (let i = 0; i < 2; i++) {
+      if (!i) await hit(ui, 'j')
+      await hit(ui, 'm')
+      await w.clock.advance(1000)
+      await hit(ui, 'y')
+      expect(await says(ui, notice)).toBeDefined()
+      // Over the chat too: the line above the lists may be scrolled away.
+      expect(w.toasts).toHaveLength(i + 1)
+      expect(w.toasts.at(-1)).toMatch(notice)
+      expect(await marked(ui)).toEqual(['12'])
+      expect(w.focused.slice(-2)).toEqual(['merge-13', 'merge-12'])
+    }
+    expect(w.acts().map(argv => argv[3])).toEqual(['12', '12'])
+    await ui.unmount()
+  })
+}
+
+test('a merge that the repo allows no method for selects its row again', async ($, on) => {
+  const none = { ...REPO, squashMergeAllowed: false, mergeCommitAllowed: false }
+  const w = world(on, { gh: args => (args[0] === 'repo' ? { stdout: JSON.stringify(none) } : undefined) })
+  const ui = await open($, w)
+  await hit(ui, 'j')
+  await hit(ui, 'm')
+  await w.clock.advance(1000)
+  await hit(ui, 'y')
+  expect(await says(ui, /^Can't merge #12: the repo allows no merge method\.$/)).toBeDefined()
+  expect(await marked(ui)).toEqual(['12'])
+  expect(w.focused.at(-1)).toBe('merge-12')
+  await ui.unmount()
+})
+
+test('a close that fails selects its row again, also the only one', async ($, on) => {
+  let numbers = [8, 7]
+  const w = world(on, {
+    gh: args => (args[0] === 'issue' && args[1] === 'close' ? { exitCode: 1, stderr: 'offline' } : listed(() => numbers)(args)),
+  })
+  const ui = await open($, w)
+  await hit(ui, '2')
+  for (const [number, meanwhile] of [['8', 'close-7'], ['7', 'tab-issues']] as const) {
+    await hit(ui, 'j')
+    await hit(ui, 'c')
+    await w.clock.advance(1000)
+    await hit(ui, 'y')
+    expect(await says(ui, new RegExp(`^Can't close #${number}: offline$`))).toBeDefined()
+    expect(w.toasts.at(-1)).toBe(`Can't close #${number}: offline`)
+    expect(await marked(ui)).toEqual([number])
+    expect(w.focused.slice(-2)).toEqual([meanwhile, `close-${number}`])
+    numbers = [7]
+    await hit(ui, 'r')
+  }
+  await ui.unmount()
+})
+
+/** Confirms the merge of #12, first of three, and holds back GitHub's refusal until `refuse`. */
+const slowMerge = async ($: Parameters<TestBody>[0], on: On, more: World = {}) => {
+  let answer = (_: Ran) => {}
+  const w = world(on, {
+    ...more,
+    gh: args => (args[0] !== 'pr' ? undefined
+      : args[1] === 'list' ? { stdout: prList([pr(12), pr(13), pr(14)], args) }
+      : args[1] === 'merge' ? new Promise<Ran>(resolve => { answer = resolve })
+      : args[1] === 'view' ? { stdout: '{"state":"OPEN"}' } : undefined),
+  })
+  const ui = await open($, w)
+  await hit(ui, 'j')
+  await hit(ui, 'm')
+  await w.clock.advance(1000)
+  const pressed = hit(ui, 'y')
+  while (!w.acts().length) await w.clock.settle()
+  const refuse = async () => {
+    answer({ exitCode: 1, stderr: 'no' })
+    await pressed
+    expect(await says(ui, /^Can't merge #12: no$/)).toBeDefined()
+  }
+
+  return { w, ui, refuse }
+}
+
+test('a refused merge leaves the selection where the person moved it since', async ($, on) => {
+  const { w, ui, refuse } = await slowMerge($, on)
+  expect(await marked(ui)).toEqual(['13'])
+  await hit(ui, 'j')
+  await refuse()
+  expect(await marked(ui)).toEqual(['14'])
+  expect(w.focused.at(-1)).toBe('merge-14')
+  await ui.unmount()
+})
+
+test('a refused merge takes the keyboard out of no field', async ($, on) => {
+  const { w, ui, refuse } = await slowMerge($, on)
+  await $.ui.focus({ component: 'Pane', requestId: 'git-panel', plugin: 'git-panel', element: 'search-prs', origin: { kind: 'person' } })
+  await refuse()
+  expect(w.focused.at(-1)).toBe('search-prs')
+  // A new try is for the same row all the same.
+  expect(await marked(ui)).toEqual(['12'])
+  await ui.unmount()
+})
+
+test('a refused merge selects its row again behind the other list, and leaves the keyboard there', async ($, on) => {
+  const { w, ui, refuse } = await slowMerge($, on)
+  await hit(ui, '2')
+  await refuse()
+  expect(w.focused.at(-1)).toBe('tab-issues')
+  await hit(ui, '1')
+  expect(await marked(ui)).toEqual(['12'])
+  await ui.unmount()
+})
+
+test('a refused merge leaves a question that was opened on the next row meanwhile', async ($, on) => {
+  const { w, ui, refuse } = await slowMerge($, on, { store: { settings: { profiles: [QUICK, DEEP] } }, desktop: DESKTOP })
+  await hit(ui, 'a')
+  await refuse()
+  expect(await marked(ui)).toEqual(['13'])
+  expect(w.focused.at(-1)).toBe('cancel-review-13')
+  expect(await ui.find({ key: 'cancel-review-13' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a refused merge stays off a row whose review was started meanwhile, and starts no other', async ($, on) => {
+  const { w, ui, refuse } = await slowMerge($, on, { desktop: DESKTOP })
+  await hit(ui, 'a')
+  await refuse()
+  expect(await marked(ui)).toEqual(['13'])
+  // Still held down.
+  await hit(ui, 'a')
+  expect(w.started.map(one => one.name)).toEqual(['review-13'])
+  await ui.unmount()
+})
+
+for (const [what, keys] of [['its page was opened', ['o']], ['the person came back to it', ['j', 'k']]] as const) {
+  test(`a refused merge leaves the next row selected once ${what}`, async ($, on) => {
+    const { w, ui, refuse } = await slowMerge($, on)
+    for (const key of keys) await hit(ui, key)
+    const focused = w.focused.length
+    await refuse()
+    expect(await marked(ui)).toEqual(['13'])
+    expect(w.focused).toHaveLength(focused)
+    await ui.unmount()
+  })
+}
+
+test('a refused merge leaves a row that the person went to with Tab or a click selected', async ($, on) => {
+  const { ui, refuse } = await slowMerge($, on)
+  await $.ui.focus({ component: 'Pane', requestId: 'git-panel', plugin: 'git-panel', element: 'review-14', origin: { kind: 'person' } })
+  await refuse()
+  expect(await marked(ui)).toEqual(['14'])
+  await ui.unmount()
+})
+
+test('a refused merge selects its row again whatever was done with the issues meanwhile', async ($, on) => {
+  const { w, ui, refuse } = await slowMerge($, on)
+  await hit(ui, '2')
+  await hit(ui, 'j')
+  await refuse()
+  expect(await marked(ui)).toEqual(['7'])
+  expect(w.focused.at(-1)).toBe('close-7')
+  await hit(ui, '1')
+  expect(await marked(ui)).toEqual(['12'])
+  await ui.unmount()
+})
+
+test('a refused merge does not select its row while the search hides it', async ($, on) => {
+  const { w, ui, refuse } = await slowMerge($, on)
+  await ui.input({ key: 'search-prs', text: '13', kind: 'change' })
+  await refuse()
+  expect(await marked(ui)).toEqual(['13'])
+  expect(w.focused.at(-1)).toBe('merge-13')
+  await ui.unmount()
+})
+
+test('going to a row whose own button is away puts the keyboard on Open, or on its Cancel', async ($, on) => {
+  const { w, ui, refuse } = await slowMerge($, on)
+  await hit(ui, 'k')
+  expect(await marked(ui)).toEqual(['12'])
+  expect(await ui.find({ key: 'merge-12' })).toBeUndefined()
+  expect(w.focused.at(-1)).toBe('open-12')
+  expect(await ui.find({ key: 'open-12' })).toBeDefined()
+  await refuse()
+  await hit(ui, 'k')
+  await hit(ui, 'm')
+  await hit(ui, 'k')
+  expect(w.focused.at(-1)).toBe('cancel-12')
+  await ui.unmount()
+})
+
+test('while auto-pilot starts, going to an issue puts the keyboard on Open', async ($, on) => {
+  let answer = (_: Answer) => {}
+  const w = world(on, { commands: SKILLS, desktop: () => new Promise<Answer>(resolve => { answer = resolve }) })
+  const ui = await open($, w)
+  for (const key of ['2', 'j', 'p', 'x']) await hit(ui, key)
+  const pressed = hit(ui, 's')
+  while (!w.started.length) await w.clock.settle()
+  await hit(ui, 'j')
+  expect(await ui.find({ key: 'check-7' })).toBeUndefined()
+  expect(w.focused.at(-1)).toBe('open-7')
+  expect(await ui.find({ key: 'open-7' })).toBeDefined()
+  answer(DESKTOP)
+  await pressed
+  await ui.unmount()
+})
+
+for (const [list, ask, number] of [['1', 'm', '12'], ['2', 'c', '7']] as const) {
+  test(`the question of ${ask} is not answered on the same number of another repo`, async ($, on) => {
+    let name = 'app'
+    const w = world(on, { gh: twoRepos(() => name) })
+    const ui = await open($, w)
+    const confirm = `confirm-${ask === 'm' ? 'merge' : 'close'}-${number}`
+    await hit(ui, list)
+    await hit(ui, 'j')
+    await hit(ui, ask)
+    // Read again, the same repo keeps it.
+    await w.clock.advance(120_000)
+    await w.clock.settle()
+    expect(await ui.find({ key: confirm })).toBeDefined()
+    name = 'other'
+    await w.clock.advance(120_000)
+    await w.clock.settle()
+    await hit(ui, 'j')
+    expect(await marked(ui)).toEqual([number])
+    expect(await ui.find({ key: confirm })).toBeUndefined()
+    expect(await hit(ui, 'y')).toBeUndefined()
+    expect(w.acts()).toEqual([])
+    await ui.unmount()
+  })
+}
+
+test('a repo that cannot be read takes the question with it', async ($, on) => {
+  let isDown = false
+  const w = world(on, { gh: args => (isDown && args[0] === 'repo' ? { exitCode: 1, stderr: 'offline' } : undefined) })
+  const ui = await open($, w)
+  await ui.press({ key: 'merge-12' })
+  for (isDown of [true, false]) {
+    await w.clock.advance(120_000)
+    await w.clock.settle()
+  }
+  expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+  expect(await ui.find({ key: 'confirm-merge-12' })).toBeUndefined()
+  await ui.unmount()
+})
+
+for (const [list, ask, number] of [['tab-prs', 'merge', 12], ['tab-issues', 'close', 7]] as const) {
+  test(`a yes to a ${ask} pressed as another repo comes in does nothing there`, async ($, on) => {
+    let name = 'app'
+    const w = world(on, { gh: twoRepos(() => name) })
+    const ui = await open($, w)
+    await ui.press({ key: list })
+    // Confirm pressed at each step of the refresh that brings the other repo.
+    for (let steps = 0; steps < 400; steps += 4) {
+      name = 'app'
+      await ui.press({ key: 'refresh' })
+      await ui.press({ key: `${ask}-${number}` })
+      await w.clock.advance(1000)
+      name = 'other'
+      const moved = $.command.run({
+        command: 'git-panel', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 },
+      })
+      for (let i = 0; i < steps; i++) await Promise.resolve()
+      await ui.press({ key: `confirm-${ask}-${number}` }).catch(() => {})
+      await moved
+      await w.clock.settle()
+    }
+    const sent = w.acts().map(argv => argv[5])
+    expect(sent.length).toBeGreaterThan(0)
+    expect(sent.filter(repo => repo !== 'github.com/acme/app')).toEqual([])
+    await ui.unmount()
+  })
+}
+
+test('a merge asked for as another repo comes in is not asked there', async ($, on) => {
+  let name = 'app'
+  let held: Promise<void> | undefined
+  let letGo = () => {}
+  const w = world(on, { store: { settings: { afterMerge: 'delete' } }, slowStore: () => held, gh: twoRepos(() => name) })
+  const ui = await open($, w)
+  held = new Promise(done => { letGo = done })
+  // It reads the settings before it asks.
+  const pressed = ui.press({ key: 'merge-12' })
+  name = 'other'
+  await w.clock.advance(120_000)
+  await w.clock.settle()
+  expect(await ui.find({ type: 'Link', text: 'acme/other' })).toBeDefined()
+  letGo()
+  await pressed
+  expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+  expect(await ui.find({ key: 'confirm-merge-12' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('going to another row takes the question back, so that y answers nothing', async ($, on) => {
+  const w = world(on)
+  const ui = await open($, w)
+  await ui.press({ key: 'merge-12' })
+  await w.clock.advance(1000)
+  await hit(ui, 'j')
+  expect(await marked(ui)).toEqual(['13'])
+  expect(await ui.find({ key: 'confirm-merge-12' })).toBeUndefined()
+  expect(await hit(ui, 'y')).toBeUndefined()
+  expect(w.acts()).toEqual([])
+  await ui.unmount()
+})
+
+test('a row that leaves the list leaves no key behind on another', async ($, on) => {
+  let prs = [pr(12), pr(13)]
+  const w = world(on, { gh: args => (args[0] === 'pr' && args[1] === 'list' ? { stdout: prList(prs, args) } : undefined) })
+  const ui = await open($, w)
+  await hit(ui, 'j')
+  prs = [pr(13)]
+  await hit(ui, 'r')
+  expect(await marked(ui)).toEqual([])
+  expect(await hit(ui, 'a')).toBeUndefined()
+  expect(await hit(ui, 'm')).toBeUndefined()
+  expect(w.background).toEqual([])
+
+  // The same goes for one that the search hides, until it's back.
+  prs = [pr(12), pr(13)]
+  await hit(ui, 'r')
+  expect(await marked(ui)).toEqual(['12'])
+  await ui.input({ key: 'search-prs', text: '13', kind: 'change' })
+  expect(await keysOf(ui)).toEqual({ ...LIST_KEYS, u: 'clear-search' })
+  await hit(ui, 'u')
+  expect(await marked(ui)).toEqual(['12'])
+  await ui.unmount()
+})
+
+test('the selected row of one repo is not selected in another', async ($, on) => {
+  let repo = 'app'
+  const w = world(on, {
+    gh: args => (args[0] === 'repo' ? { stdout: JSON.stringify({ ...REPO, url: `https://github.com/acme/${repo}` }) } : undefined),
+  })
+  const ui = await open($, w)
+  await hit(ui, 'j')
+  repo = 'other'
+  await hit(ui, 'r')
+  expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+  expect(await marked(ui)).toEqual([])
+  expect(await hit(ui, 'a')).toBeUndefined()
+  await ui.unmount()
+})
+
+test('going to a row with Tab or a click selects it; the panel moving the keyboard does not', async ($, on) => {
+  const w = world(on)
+  const ui = await open($, w)
+  const go = (element: string, origin: { kind: 'person' } | { kind: 'plugin'; name: string }) =>
+    $.ui.focus({ component: 'Pane', requestId: 'git-panel', plugin: 'git-panel', element, origin })
+  await go('review-13', { kind: 'person' })
+  expect(await marked(ui)).toEqual(['13'])
+  await go('merge-12', { kind: 'plugin', name: 'git-panel' })
+  await go('refresh', { kind: 'person' })
+  expect(await marked(ui)).toEqual(['13'])
+  await ui.unmount()
+})
+
+test('o and g open the pages with gh, and say the address when it cannot', async ($, on) => {
+  let isOffline = false
+  const w = world(on, { gh: args => (args.includes('--web') ? (isOffline ? { exitCode: 1, stderr: 'no browser' } : {}) : undefined) })
+  const ui = await open($, w)
+  const opened = () => w.ran.filter(argv => argv.includes('--web')).map(argv => argv.slice(1).join(' '))
+  await hit(ui, 'g')
+  await hit(ui, 'j')
+  await hit(ui, 'o')
+  await hit(ui, '2')
+  await hit(ui, 'j')
+  await hit(ui, 'o')
+  expect(w.toasts).toEqual([])
+  expect(opened()).toEqual([
+    'repo view github.com/acme/app --web', 'pr view 12 -R github.com/acme/app --web', 'issue view 7 -R github.com/acme/app --web',
+  ])
+  isOffline = true
+  await w.clock.advance(5000)
+  await hit(ui, 'o')
+  expect(await ui.find({ type: 'Text', text: "Can't open the page of #7: no browser. It's at https://github.com/acme/app/issues/7" })).toBeDefined()
+  await hit(ui, 'g')
+  expect(await ui.find({ type: 'Text', text: "Can't open the repo: no browser. It's at https://github.com/acme/app" })).toBeDefined()
+  // Over the chat too: the panel's own line may be scrolled away.
+  expect(w.toasts).toEqual([
+    "Can't open the page of #7: no browser. It's at https://github.com/acme/app/issues/7",
+    "Can't open the repo: no browser. It's at https://github.com/acme/app",
+  ])
+  await ui.unmount()
+})
+
+/** Slower than any keyboard repeats, and each press comes after the one before is through. */
+const hold = async (w: ReturnType<typeof world>, ui: Ui, key: string) => {
+  for (let i = 0; i < 6; i++) {
+    await hit(ui, key)
+    await w.clock.advance(1500)
+  }
+}
+
+test('a key held down opens a page once and starts a session once', async ($, on) => {
+  const w = world(on, { desktop: DESKTOP })
+  const ui = await open($, w)
+  await hit(ui, 'j')
+  await hold(w, ui, 'a')
+  expect(w.started).toHaveLength(1)
+  await hold(w, ui, 'o')
+  await hold(w, ui, 'g')
+  expect(w.ran.filter(argv => argv.includes('--web'))).toHaveLength(2)
+  // Let go, each works again.
+  await w.clock.advance(5000)
+  await hit(ui, 'a')
+  await hit(ui, 'o')
+  expect(w.started).toHaveLength(2)
+  expect(w.ran.filter(argv => argv.includes('--web'))).toHaveLength(3)
+  await ui.unmount()
+})
+
+test('a key held down tries once to open a page that cannot be opened', async ($, on) => {
+  const w = world(on, { gh: args => (args.includes('--web') ? { exitCode: 1, stderr: 'no browser' } : undefined) })
+  const ui = await open($, w)
+  const tried = () => w.ran.filter(argv => argv.includes('--web')).length
+  await hit(ui, 'j')
+  await hold(w, ui, 'o')
+  expect([tried(), w.toasts.length]).toEqual([1, 1])
+  await hold(w, ui, 'g')
+  expect([tried(), w.toasts.length]).toEqual([2, 2])
+  await w.clock.advance(5000)
+  await hit(ui, 'o')
+  expect([tried(), w.toasts.length]).toEqual([3, 3])
+  await ui.unmount()
+})
+
+for (const [how, more, calls] of [
+  ['the app refuses', { desktop: { deny: 'not now' } }, 1],
+  ['the app takes only a card', { desktop: cardsOnly({ deny: REFUSAL }) }, 2],
+  ['claude names no session', { claude: { stdout: 'done\n' } }, 1],
+] as const) {
+  test(`a or s held down tries one start and no more where ${how}`, async ($, on) => {
+    const w = world(on, { ...more, commands: SKILLS })
+    const ui = await open($, w, 'desktop' in more ? 'desktop' : 'terminal')
+    // A second card also takes the first one away.
+    const tries = () => w.background.length + w.started.filter(one => 'initiation' in one).length
+    await hit(ui, 'j')
+    await hold(w, ui, 'a')
+    expect(tries()).toBe(calls)
+    await w.clock.advance(5000)
+    await hit(ui, 'a')
+    expect(tries()).toBe(2 * calls)
+
+    for (const key of ['2', 'j', 'p', 'x']) await hit(ui, key)
+    await hold(w, ui, 's')
+    expect(tries()).toBe(3 * calls)
+    // The checks stayed, to try again.
+    await w.clock.advance(5000)
+    expect(await hit(ui, 's')).toBe('autopilot-start')
+    expect(tries()).toBe(4 * calls)
+    await ui.unmount()
+  })
+}
+
+test('a page that is slow to open keeps no other from opening', async ($, on) => {
+  const answers: (() => void)[] = []
+  const w = world(on, { gh: args => (args.includes('--web') ? new Promise<Ran>(done => answers.push(() => done({}))) : undefined) })
+  const ui = await open($, w)
+  await hit(ui, 'j')
+  const presses = [ui.press({ key: 'open-12' }), ui.press({ key: 'open-12' }), ui.press({ key: 'open-repo' })]
+  while (answers.length < 2) await w.clock.settle()
+  for (const answer of answers) answer()
+  await Promise.all(presses)
+  expect(w.ran.filter(argv => argv.includes('--web')).map(argv => argv.slice(1, 4).join(' ')).sort()).toEqual(['pr view 12', 'repo view github.com/acme/app'])
+  await ui.unmount()
+})
+
+test('a key that takes the rows or the question away puts the keyboard on its own button', async ($, on) => {
+  const w = world(on)
+  const ui = await open($, w)
+  for (const [key, button] of [['?', 'keys'], ['?', 'keys'], [',', 'settings'], [',', 'settings'], ['2', 'tab-issues'], ['1', 'tab-prs']] as const) {
+    await hit(ui, key)
+    expect([key, w.focused.at(-1)]).toEqual([key, button])
+  }
+  await hit(ui, 'j')
+  await hit(ui, 'r')
+  // Without a question it stays in the row.
+  expect(w.focused.at(-1)).toBe('merge-12')
+  await hit(ui, 'm')
+  await hit(ui, 'r')
+  expect(w.focused.at(-1)).toBe('refresh')
+  await ui.unmount()
+})
+
+/** The innermost box around these buttons, which places them in their line. */
+const boxOf = async (ui: Ui, text: string) => (await ui.findAll({ type: 'Box' })).findLast(one => one.text === text)
+
+test('the lines of the header keep their width and place while the lists are read', async ($, on) => {
+  let answer = () => {}
+  let isSlow = false
+  const w = world(on, { gh: args => (isSlow && args[0] === 'repo' ? new Promise<Ran>(done => { answer = () => done({ stdout: JSON.stringify(REPO) }) }) : undefined) })
+  const ui = await open($, w)
+  const label = async () => String((await ui.find({ key: 'refresh' }))?.props.label)
+  const usual = await label()
+  isSlow = true
+  const pressed = ui.press({ key: 'refresh' })
+  await w.clock.settle()
+  expect(await label()).not.toBe(usual)
+  expect(await label()).toHaveLength(usual.length)
+  answer()
+  await pressed
+  // Wrapped, a group fills its line, so its buttons stay at the right.
+  for (const text of ['Open repoRefresh', 'KeysSettings']) {
+    expect((await boxOf(ui, text))?.props).toMatchObject({ flexGrow: 1, justifyContent: 'flex-end' })
+  }
+  await ui.unmount()
+})
+
+test("a row's buttons are named with its number, and Open comes before them at the right edge", async ($, on) => {
+  const w = world(on)
+  const ui = await open($, w)
+  const inRow = async () => (await ui.findAll({ type: 'Button' })).filter(one => /-12$/.test(String(one.key))).map(one => [one.props.label, one.text])
+  const usual = [['Review #12', 'Review'], ['Merge #12', 'Merge']]
+  expect(await inRow()).toEqual(usual)
+  await hit(ui, 'j')
+  expect(await inRow()).toEqual([['Open #12', 'Open'], ...usual])
+  // Where the line gets too long for them, they go to the next, still at the right.
+  expect((await boxOf(ui, 'OpenReviewMerge'))?.props).toMatchObject({ flexGrow: 1, justifyContent: 'flex-end' })
+  await ui.unmount()
+})
+
+test('auto-pilot works by its keys, and the keyboard follows its buttons', async ($, on) => {
+  const w = world(on, { commands: SKILLS, desktop: DESKTOP })
+  const ui = await open($, w)
+  await hit(ui, '2')
+  await hit(ui, 'j')
+  await hit(ui, 'p')
+  expect(w.focused.at(-1)).toBe('autopilot-cancel')
+  // Close and Resolve are away, and so are their keys.
+  expect(await keysOf(ui)).toEqual({ ...LIST_KEYS, p: 'autopilot-cancel', x: 'check-7', o: 'open-7' })
+  await hit(ui, 'p')
+  expect(w.focused.at(-1)).toBe('autopilot')
+  await hit(ui, 'p')
+  await hit(ui, 'k')
+  expect(w.focused.at(-1)).toBe('check-7')
+  await hit(ui, 'x')
+  expect(await keysOf(ui)).toEqual({ ...LIST_KEYS, p: 'autopilot-cancel', s: 'autopilot-start', x: 'check-7', o: 'open-7' })
+  await hit(ui, 's')
+  expect(w.started).toHaveLength(1)
+  expect(w.focused.at(-1)).toBe('tab-issues')
+  await ui.unmount()
+})
+
+test('the choice of a profile is answered by y with the first, and by n with none', async ($, on) => {
+  const w = world(on, { store: { settings: { profiles: [QUICK, DEEP], reviewProfile: 'd' } }, desktop: DESKTOP })
+  const ui = await open($, w)
+  await hit(ui, 'j')
+  await hit(ui, 'a')
+  expect(w.focused.at(-1)).toBe('cancel-review-12')
+  await w.clock.advance(1000)
+  // Held down, the key that asked starts nothing.
+  expect(await hit(ui, 'a')).toBeUndefined()
+  expect(await keysOf(ui)).toEqual({ ...LIST_KEYS, n: 'cancel-review-12', y: 'pick-review-12-d', m: 'merge-12', o: 'open-12' })
+  await hit(ui, 'n')
+  expect(w.focused.at(-1)).toBe('review-12')
+  expect(w.started).toEqual([])
+  await hit(ui, 'a')
+  await w.clock.advance(1000)
+  await hit(ui, 'y')
+  expect(w.started.map(one => one.model)).toEqual([DEEP.model])
+  expect(w.focused.at(-1)).toBe('merge-12')
+  await ui.unmount()
+})
+
+test('? lists every key by what it does, whatever the buttons are called', async ($, on) => {
+  const w = world(on, { store: { settings: { reviewLabel: 'Vet' } } })
+  const ui = await open($, w)
+  await ui.press({ key: 'merge-12' })
+  await hit(ui, '?')
+  expect(await keysOf(ui)).toEqual(HEADER_KEYS)
+  const text = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+  for (const key of [...Object.values(KEYS), '1-9']) expect(text).toContain(key)
+  for (const does of ['Review the pull request (your button "Vet")', 'Resolve the issue', 'Merge the pull request: asks first', 'Close the issue: asks first']) {
+    expect(text).toContain(does)
+  }
+  await hit(ui, '?')
+  // The question isn't left open behind the list.
+  expect(await keysOf(ui)).toMatchObject({ m: 'merge-12' })
+  await hit(ui, '?')
+  await hit(ui, ',')
+  expect(await ui.find({ key: 'add-profile' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the settings have keys of their own, and a long profile shows whole', async ($, on) => {
+  const w = world(on, { store: { settings: { profiles: [{ ...QUICK, model: 'm'.repeat(80) }, DEEP] } } })
+  const ui = await open($, w)
+  await hit(ui, ',')
+  expect(await keysOf(ui)).toEqual({ ...HEADER_KEYS, b: 'after-merge-keep', d: 'after-merge-delete', a: 'add-profile', 1: 'edit-profile-q', 2: 'edit-profile-d' })
+  const long = await ui.find({ type: 'Text', text: /^m{80} with low thinking/ })
+  expect(long?.props.wrap).toBeUndefined()
+  await hit(ui, 'd')
+  expect(w.kept.get('settings')).toMatchObject({ afterMerge: 'delete' })
+  await hit(ui, 'b')
+  expect(w.kept.get('settings')).toMatchObject({ afterMerge: 'keep' })
+  await hit(ui, '2')
+  // Deleting has none on purpose: it asks nothing first.
+  expect(await keysOf(ui)).toEqual({ ...HEADER_KEYS, b: 'after-merge-keep', d: 'after-merge-delete', n: 'cancel-profile', y: 'save-profile' })
+  await ui.input({ key: 'profile-name', text: 'Deeper', kind: 'change' })
+  await hit(ui, 'y')
+  expect(w.kept.get('settings')).toMatchObject({ profiles: [{ id: 'q' }, { id: 'd', name: 'Deeper' }] })
+  await ui.unmount()
+})
+
+test('letters typed in a field are its text and press nothing', async ($, on) => {
+  const w = world(on)
+  const ui = await open($, w)
+  await hit(ui, 'j')
+  const ran = w.ran.length
+  for (const text of ['m', 'my', 'myr?,2']) {
+    await ui.input({ key: 'search-prs', text, kind: 'change' })
+    await w.clock.advance(1000)
+    expect((await ui.find({ key: 'search-prs' }))?.props.value).toBe(text)
+  }
+  expect(w.ran).toHaveLength(ran)
+  expect(await ui.find({ key: 'tab-prs' })).toMatchObject({ props: { variant: 'primary' } })
+  await ui.unmount()
+})
+
+test('a step stops at either end, and starts from there when no row is selected', () => {
+  expect([stepFrom([1, 2], undefined, 1), stepFrom([1, 2], undefined, -1), stepFrom([1, 2], 9, 1)]).toEqual([1, 2, 1])
+  expect([stepFrom([1, 2], 2, 1), stepFrom([1, 2], 1, -1), stepFrom([], 1, 1)]).toEqual([2, 1, undefined])
+  expect([neighborOf([1, 2, 3], 2), neighborOf([1, 2], 2), neighborOf([1], 1), neighborOf([1], 5)]).toEqual([3, 1, undefined, undefined])
+})
+
+test("a button's own key says which row it is in", () => {
+  for (const [element, number] of [
+    ['merge-12', 12], ['confirm-close-7', 7], ['cancel-7', 7], ['cancel-review-12', 12], ['pick-resolve-7-abc-0', 7], ['open-3', 3], ['check-4', 4],
+    ['edit-profile-1-0', null], ['cancel-profile', null], ['cancel-reviewLabel', null], ['tab-prs', null], ['autopilot-start', null], ['search-prs', null],
+  ] as const) expect([element, rowOf(element)]).toEqual([element, number])
 })

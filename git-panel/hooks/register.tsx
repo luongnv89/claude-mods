@@ -9,10 +9,11 @@ import { gitReason, parseAtWork, tidyCheckout } from './checkout'
 import type { Git } from './checkout'
 import {
   CLOSES_ARGS, ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS, STATES,
-  age, closeArgs, deleteBranchArgs, firstLine, fitLabels, hasGitHubRemote, isGitHubUrl, keptBecause, mergeArgs,
+  age, closeArgs, deleteBranchArgs, firstLine, fitLabels, hasGitHubRemote, isGitHubUrl, keptBecause, mergeArgs, pageArgs,
   parseCloses, parseIssues, parsePrs, parseRepo, parseSent, parseService, parseUsers, prStateArgs, shorten, tipArgs, usersArgs,
 } from './github'
 import type { Sent } from './github'
+import { KEYS, keyList, neighborOf, profileKey, rowOf, selectedIn, selecting, stepFrom } from './keys'
 import {
   DISMISS_TOOL, SESSION_TOOL, START_TOOL, WORK,
   afterRefresh, appliedOf, backgroundArgs, backgroundId, checkedIn, desktopId, desktopRequest, inWords as runsOn, isCardAsked,
@@ -33,6 +34,8 @@ const SERVICE_URL = 'https://www.githubstatus.com/api/v2/status.json'
 const SERVICE_MS = 60_000
 // A second press sooner than this is a double click, not an answer.
 const DOUBLE_CLICK_MS = 400
+// Longer than a key that is held down waits before it repeats.
+const HELD_MS = 2000
 // Long enough to read where the new session is.
 const TOAST_MS = 10_000
 const IDD_URL = 'https://luongnv.com/idd'
@@ -75,13 +78,13 @@ const STATUSES = {
   // Not called a status: sorted by that, issues go by whether they're assigned.
   issues: { label: 'PR', options: [ANY, { value: 'yes', label: 'Has one' }, { value: 'no', label: 'None listed' }] },
 }
-const AFTER_MERGE: { value: Settings['afterMerge']; label: string; means: string }[] = [
+const AFTER_MERGE: { value: Settings['afterMerge']; label: string; hotkey: string; means: string }[] = [
   {
-    value: 'keep', label: 'Keep the branch',
+    value: 'keep', label: 'Keep the branch', hotkey: KEYS.keepBranch,
     means: "The panel leaves the branch on GitHub. The repo's own setting there still applies.",
   },
   {
-    value: 'delete', label: 'Delete the branch',
+    value: 'delete', label: 'Delete the branch', hotkey: KEYS.deleteBranch,
     means: "Once the pull request is merged, the panel deletes its branch on GitHub. It never deletes a fork's branch, "
       + 'the default one, the one merged into or one that another open pull request uses. '
       + 'If your checkout is on that branch, the panel then brings it to the updated default branch and deletes the local one, '
@@ -95,11 +98,11 @@ const inWords = new Intl.ListFormat('en')
 const EMPTY_VIEW: View = {
   page: 'lists', settings: DEFAULTS, drafts: {}, profileDraft: null,
   tab: 'prs', folder: null, isLoading: false, ask: null, busy: null,
-  starting: [], results: {}, occupied: [], notice: null, autopilot: null, search: null,
+  starting: [], results: {}, occupied: [], notice: null, autopilot: null, search: null, selected: null,
   order: { prs: 'newest', issues: 'newest' }, isOnGitHub: false, service: null,
 }
 const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-6' })
-const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-12' })
+const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-13' })
 
 type $ = EngineInterface
 type Ran = { ok: boolean; stdout: string; reason: string }
@@ -116,6 +119,8 @@ async function lastTab($: $): Promise<View['tab']> {
 
 async function chooseTab($: $, tab: View['tab']) {
   await patch($, { tab, ask: null })
+  // Its key can be pressed from a row, which is gone now.
+  focusOn($, `tab-${tab}`)
   await $.store.set(TAB, tab).catch(() => undefined)
 }
 
@@ -188,6 +193,11 @@ const typeProfile = ($: $, id: string, change: Partial<Profile>) =>
 /** What was pressed goes with it, so the keyboard goes to what comes in its place. */
 const focusOn = ($: $, key: string) => void $.ui.focus({ requestId: PANE, key }).catch(() => undefined)
 
+/** Puts the keyboard on this button of a row and, once it's drawn, the whole row in view: what a question says is below its buttons. */
+const focusInRow = ($: $, number: number, key: string) =>
+  void $.ui.focus({ requestId: PANE, key }).catch(() => undefined)
+    .then(() => $.ui.scroll({ in: PANE, to: { key: `row-${number}` } })).catch(() => undefined)
+
 /** Closes the profile that is open, or says there why it couldn't be saved or deleted. */
 async function settleProfile($: $, id: string, why: string | null) {
   await update($, view, now => (
@@ -231,6 +241,65 @@ async function ownChoices($: $, kind: Work, picked: string | undefined): Promise
 async function openSettings($: $) {
   await loadSettings($)
   await patch($, { page: 'settings', ask: null })
+}
+
+const select = ($: $, repo: Repo, tab: View['tab'], number: number) =>
+  update($, view, now => selecting(now, repo, tab, number))
+
+/** The button of a row that the keyboard lands on: one that is drawn now, and that Enter, held down, does no harm on. */
+function homeOf(now: View, repo: Repo, tab: View['tab'], number: number): string {
+  if (tab === 'issues' && now.autopilot?.repo === repo.url) {
+    return `${now.starting.includes(keyOf(repo, 'autopilot')) ? 'open' : 'check'}-${number}`
+  }
+  const kind = tab === 'prs' ? 'merge' : 'close'
+  if (isSame(now.ask, kind, number)) return `cancel-${number}`
+
+  return `${now.busy?.kind === kind && now.busy.number === number ? 'open' : kind}-${number}`
+}
+
+/** Brings the selected row into view and puts the keyboard on it. */
+const landOn = async ($: $, repo: Repo, tab: View['tab'], number: number) =>
+  focusInRow($, number, homeOf(await read($, view), repo, tab, number))
+
+async function goTo($: $, repo: Repo, tab: View['tab'], number: number) {
+  await select($, repo, tab, number)
+  await landOn($, repo, tab, number)
+}
+
+/** How often the person moved the keyboard with Tab, an arrow or a click. */
+let moves = 0
+/** How often the person selected or used a row of each list. */
+const uses = { prs: 0, issues: 0 }
+/** Those counts as a confirmed row is left. */
+type Left = { moves: number; uses: number }
+
+/** When each thing that asks nothing first was last done or tried, or pressed for again too soon after that. */
+const lastDone = new Map<string, number>()
+/** Whether a press only repeats what was just done or tried, as those of a key that is held down do. */
+async function isRepeat($: $, what: string): Promise<boolean> {
+  const at = await $.clock.now()
+  const last = lastDone.get(what)
+  if (last === undefined || at - last >= HELD_MS) return false
+  lastDone.set(what, at)
+
+  return true
+}
+
+/** The addresses that gh is opening now. */
+const opening = new Set<string>()
+/** No engine call opens an address, and a key can press a Button only, never a Link: gh does it. */
+async function openPage($: $, { root }: Listing, repo: Repo, tab: View['tab'], row?: Row) {
+  const { url } = row ?? repo
+  if (opening.has(url)) return
+  opening.add(url)
+  const ran = (await isRepeat($, url)) ? null : await gh($, pageArgs(repo, tab, row?.number), root)
+  if (ran) lastDone.set(url, await $.clock.now())
+  opening.delete(url)
+  if (!ran || ran.ok) return
+  const text = `Can't open ${row ? `the page of #${row.number}` : 'the repo'}: ${ran.reason}. It's at ${url}`
+  // The panel's own line may be scrolled out of view.
+  $.ui.toast(text, { timeoutMs: TOAST_MS })
+  await patch($, { notice: { tone: 'bad', text } })
 }
 
 // An app-launched session may not have Homebrew on its PATH. Found once, by a
@@ -345,10 +414,17 @@ async function refresh($: $) {
     error: reasonOf(error), prsError: null, issuesError: null, fetchedAt: await $.clock.now(),
   }))
   if (mine !== newest) return
-  await update($, listing, () => next)
+  let isSameRepo = false
+  await update($, listing, old => {
+    isSameRepo = old?.repo?.url === next.repo?.url
+
+    return next
+  })
   await update($, view, now => ({
     ...now,
     isLoading: false,
+    // Another repo can have the same number, and a yes would then close that one.
+    ask: isSameRepo ? now.ask : null,
     autopilot: afterRefresh(now.autopilot, next),
     search: searchAfter(now.search, next.repo),
   }))
@@ -387,16 +463,22 @@ const isChoosing = (ask: View['ask'], kind: Work, number: number, repo: Repo): a
   ask?.kind === kind && ask.number === number && ask.repo === repo.url
 
 /** The first press of Merge or Close: only asks. */
-async function askFor($: $, kind: Ask['kind'], number: number, head: string) {
+async function askFor($: $, from: Repo, kind: Ask['kind'], number: number, head: string) {
   const at = await $.clock.now()
   const isDeleting = kind === 'merge' && (await loadSettings($)).afterMerge === 'delete'
   const list = await read($, listing)
-  const pr = list?.prs.find(one => one.number === number)
-  const isTidying = isDeleting && !!pr && !!list?.repo && keptBecause(list.repo, list.prs, pr) === null
-  const isBranchToGo = isTidying && !list?.repo?.deletesBranch
-  await update($, view, now => (
-    now.busy ? now : { ...now, ask: { kind, number, head, at, isBranchToGo, isTidying }, notice: null }
-  ))
+  if (list?.repo?.url !== from.url) return
+  const pr = list.prs.find(one => one.number === number)
+  const isTidying = isDeleting && !!pr && keptBecause(list.repo, list.prs, pr) === null
+  const isBranchToGo = isTidying && !list.repo.deletesBranch
+  let isAsked = false
+  await update($, view, now => {
+    isAsked = !now.busy
+
+    return isAsked ? { ...now, ask: { kind, number, head, at, isBranchToGo, isTidying }, notice: null } : now
+  })
+  // On Cancel, never on Confirm: Enter, held down, would else answer its own question.
+  if (isAsked) focusInRow($, number, `cancel-${number}`)
 }
 
 /** The second press: takes the question, so only one press can ever act on it. */
@@ -540,14 +622,44 @@ async function tidy($: $, root: string, repo: Repo, sent: Sent, notice: Notice):
   }
 }
 
-async function merge($: $, number: number) {
+/** Whether a row is in its list, and neither the search nor a filter hides it. */
+function isDrawn(list: Listing, now: View, tab: View['tab'], number: number): boolean {
+  const narrowing = searchOf(now.search, list.repo)?.[tab] ?? ALL
+  const rows: Row[] = list[tab].filter(row => row.number === number)
+
+  return visibleRows(rows, narrowing.text, 'newest', passes(list, narrowing)).length > 0
+}
+
+/** Ends a merge or close whose row stays: selects it again, unless the person used a row of its list meanwhile. */
+async function stayOn($: $, from: Repo, { kind, number }: Ask, left: Left, notice: Notice) {
+  const tab = kind === 'merge' ? 'prs' : 'issues'
+  const list = await read($, listing)
+  let isBack = false
+  let isShown = false
+  await update($, view, now => {
+    isBack = uses[tab] === left.uses && list?.repo?.url === from.url && isDrawn(list, now, tab, number)
+    isShown = now.page === 'lists' && now.tab === tab
+    const { selected } = isBack ? selecting(now, from, tab, number) : now
+
+    return { ...now, busy: null, notice, selected }
+  })
+  // The panel's own line is above the lists, and may be scrolled out of view.
+  $.ui.toast(notice.text, { timeoutMs: TOAST_MS })
+  // Never out of a field: what is typed next would be keys.
+  if (isBack && isShown && moves === left.moves) await landOn($, from, tab, number)
+}
+
+/** `onTaken` runs once the press counts, before anything is sent. */
+async function merge($: $, from: Repo, number: number, onTaken: () => Promise<Left>) {
   const ask = await takeAnswer($, 'merge', number)
   const list = await read($, listing)
   if (!ask) return
-  if (!list?.repo?.method) {
-    return void (await patch($, {
-      busy: null, notice: { tone: 'bad', text: `Can't merge #${number}: the repo allows no merge method.` },
-    }))
+  const left = await onTaken()
+  // The number is `from`'s: in a repo listed since the press it'd be another one.
+  if (list?.repo?.url !== from.url || !list.repo.method) {
+    const why = list?.repo?.url === from.url ? 'the repo allows no merge method' : `${from.name} is no longer listed`
+
+    return stayOn($, from, ask, left, { tone: 'bad', text: `Can't merge #${number}: ${why}.` })
   }
   const { repo, root } = list
   const ran = await gh($, mergeArgs(repo, list.repo.method, number, ask.head), root)
@@ -555,7 +667,7 @@ async function merge($: $, number: number) {
   const seen = await gh($, prStateArgs(repo, number), root)
   const sent = parseSent(seen.ok ? seen.stdout : '', number)
   const isMerged = sent.state === 'MERGED'
-  const left = ask.isBranchToGo ? " The panel won't delete its branch or change your checkout."
+  const unchanged = ask.isBranchToGo ? " The panel won't delete its branch or change your checkout."
     : ask.isTidying ? " The panel won't change your checkout."
     : ''
   if (isMerged) {
@@ -566,34 +678,35 @@ async function merge($: $, number: number) {
     // Where GitHub deletes them itself, by what it says of this one after the merge.
     : { tone: 'good', text: `Merged #${number}.`, isGone: repo.deletesBranch && keptBecause(repo, list.prs, sent) === null }
   const tidied = fate?.isGone && ask.isTidying ? await tidy($, root, repo, sent, fate) : null
-  await patch($, {
-    busy: null,
-    notice: fate && tidied ? { tone: tidied.tone === 'wait' ? 'wait' : fate.tone, text: `${fate.text} ${tidied.text}` }
-      : fate ? { tone: fate.tone, text: fate.text }
-      : !ran.ok ? { tone: 'bad', text: `Can't merge #${number}: ${ran.reason}` }
+  if (fate) {
+    await patch($, {
+      busy: null,
+      notice: tidied ? { tone: tidied.tone === 'wait' ? 'wait' : fate.tone, text: `${fate.text} ${tidied.text}` }
+        : { tone: fate.tone, text: fate.text },
+    })
+  } else {
+    await stayOn($, from, ask, left, !ran.ok ? { tone: 'bad', text: `Can't merge #${number}: ${ran.reason}` }
       : sent.state === 'OPEN'
-        ? { tone: 'wait', text: `Merge of #${number} accepted; it's waiting for its checks or the merge queue.${left}` }
-      : { tone: 'wait', text: `Merge sent for #${number}; refreshing the list to see its state.${left}` },
-  })
+        ? { tone: 'wait', text: `Merge of #${number} accepted; it's waiting for its checks or the merge queue.${unchanged}` }
+      : { tone: 'wait', text: `Merge sent for #${number}; refreshing the list to see its state.${unchanged}` })
+  }
   await refresh($)
 }
 
-async function close($: $, number: number) {
+async function close($: $, from: Repo, number: number, onTaken: () => Promise<Left>) {
   const ask = await takeAnswer($, 'close', number)
   const list = await read($, listing)
   if (!ask) return
-  const ran = list?.repo
-    ? await gh($, closeArgs(list.repo, number), list.root)
-    : { ok: false, reason: 'the repo is no longer listed' }
+  const left = await onTaken()
+  const ran = list?.repo?.url === from.url
+    ? await gh($, closeArgs(from, number), list.root)
+    : { ok: false, reason: `${from.name} is no longer listed` }
   if (ran.ok) {
     await update($, listing, now => now && { ...now, issues: now.issues.filter(one => one.number !== number) })
+    await patch($, { busy: null, notice: { tone: 'good', text: `Closed #${number}.` } })
+  } else {
+    await stayOn($, from, ask, left, { tone: 'bad', text: `Can't close #${number}: ${ran.reason}` })
   }
-  await patch($, {
-    busy: null,
-    notice: ran.ok
-      ? { tone: 'good', text: `Closed #${number}.` }
-      : { tone: 'bad', text: `Can't close #${number}: ${ran.reason}` },
-  })
   await refresh($)
 }
 
@@ -762,6 +875,8 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo, pic
   } catch (error) {
     result = { tone: 'bad', text: `No session started for ${refs}: ${reasonOf(error)}` }
   }
+  // Also when it failed: a key held down must not try again and again.
+  lastDone.set(key, await $.clock.now())
   // The app stays on this chat, and the panel's own line may be scrolled out of view.
   $.ui.toast(result.text, { timeoutMs: TOAST_MS })
   await update($, view, now => ({
@@ -775,28 +890,44 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo, pic
   }))
 }
 
+/** Its own button is away until the session has started: the keyboard waits beside it. */
+async function startRow($: $, kind: Profiled, number: number, from: Repo, picked?: string) {
+  focusOn($, `${kind === 'review' ? 'merge' : 'close'}-${number}`)
+  await start($, kind, [number], from, picked)
+}
+
 /** A press of Review or Resolve: with more than one profile, it first asks which. */
 async function pressWork($: $, kind: Profiled, number: number, from: Repo) {
   // Another session may have added one.
-  if ((await loadSettings($)).profiles.length < 2) return void (await start($, kind, [number], from))
+  if ((await loadSettings($)).profiles.length < 2) {
+    return (await isRepeat($, keyOf(from, kind, number))) ? undefined : startRow($, kind, number, from)
+  }
   const at = await $.clock.now()
   await patch($, { ask: { kind, number, repo: from.url, at }, notice: null })
+  focusInRow($, number, `cancel-${kind}-${number}`)
 }
 
 async function pick($: $, kind: Profiled, number: number, from: Repo, profile: string) {
   const pressedAt = await $.clock.now()
   const { ask } = await read($, view)
   if (!isChoosing(ask, kind, number, from) || pressedAt - ask.at < DOUBLE_CLICK_MS) return
-  await start($, kind, [number], from, profile)
+  await startRow($, kind, number, from, profile)
 }
 
 /** Turns auto-pilot mode on, with nothing checked and without what the last start said. */
-const enterAutopilot = ($: $, repo: Repo) =>
-  update($, view, now => {
+async function enterAutopilot($: $, repo: Repo) {
+  await update($, view, now => {
     const { [keyOf(repo, 'autopilot')]: _, ...results } = now.results
 
     return { ...now, ask: null, notice: null, results, autopilot: { repo: repo.url, checked: [] } }
   })
+  focusOn($, 'autopilot-cancel')
+}
+
+async function leaveAutopilot($: $) {
+  await patch($, { autopilot: null })
+  focusOn($, 'autopilot')
+}
 
 const toggleCheck = ($: $, repo: Repo, number: number) =>
   update($, view, now => {
@@ -815,7 +946,8 @@ const toggleCheck = ($: $, repo: Repo, number: number) =>
 /** On what is checked and listed at the press, which may be less than what was drawn. */
 async function startAutopilot($: $, from: Repo) {
   const numbers = checkedIn(await read($, listing), (await read($, view)).autopilot)
-  if (numbers.length) await start($, 'autopilot', numbers, from)
+  if (!numbers.length || (await isRepeat($, keyOf(from, 'autopilot')))) return
+  await start($, 'autopilot', numbers, from)
 }
 
 export const register: Register = on => {
@@ -829,7 +961,7 @@ export const register: Register = on => {
     await loadSettings($)
     // What was running under an earlier copy of this module is gone with it.
     await patch($, {
-      tab: await lastTab($), page: 'lists', isLoading: false, ask: null, busy: null, starting: [], results: {}, notice: null,
+      tab: await lastTab($), page: 'lists', isLoading: false, ask: null, busy: null, starting: [], results: {}, notice: null, selected: null,
     })
     // Once it's open: GitHub's status isn't asked for while the panel is closed.
     void openPane($).catch(() => undefined).then(() => refresh($))
@@ -857,6 +989,21 @@ export const register: Register = on => {
     if (e.agentId === undefined && (await isOpen($))) void refresh($)
 
     return next(e)
+  })
+
+  // The keys act on the row that the person went to with Tab or a click, too.
+  on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    const moved = await next(e)
+    if (e.origin.kind === 'person') moves++
+    const number = e.origin.kind === 'person' && e.element ? rowOf(e.element) : null
+    if (number !== null) {
+      const repo = (await read($, listing))?.repo
+      const { tab } = await read($, view)
+      uses[tab]++
+      if (repo) await select($, repo, tab, number)
+    }
+
+    return moved
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -895,21 +1042,73 @@ export const register: Register = on => {
       />
     )
 
+    const numbers = visible[now.tab].map(row => row.number)
+    const selected = selectedIn(now.selected, list?.repo ?? null, now.tab)
+    /** Only the selected row's buttons have keys: of two buttons on one key, the later drawn would win. */
+    const rowKey = (number: number, key: string) => (number === selected ? key : undefined)
+    /** What a button of a row does; pressing it selects the row. */
+    const onRow = (number: number, act: () => unknown) => async () => {
+      uses[now.tab]++
+      if (list?.repo) await select($, list.repo, now.tab, number)
+      await act()
+    }
+
+    const step = async (repo: Repo, by: 1 | -1) => {
+      uses[now.tab]++
+      const next = stepFrom(numbers, selectedIn((await read($, view)).selected, repo, now.tab), by)
+      if (next !== undefined) await goTo($, repo, now.tab, next)
+    }
+    const stepButton = (repo: Repo, by: 1 | -1) => (
+      <Button
+        key={by > 0 ? 'next-row' : 'previous-row'}
+        label={by > 0 ? 'Next row' : 'Row before'}
+        hotkey={by > 0 ? KEYS.next : KEYS.previous}
+        dimColor
+        onPress={() => step(repo, by)}
+      >
+        {by > 0 ? '↓' : '↑'}
+      </Button>
+    )
+    /** A confirmed row is about to leave: the keyboard goes on to the next, or to the list's own button. */
+    const leaveRow = async (repo: Repo, number: number): Promise<Left> => {
+      const left = { moves, uses: uses[now.tab] }
+      const next = neighborOf(numbers, number)
+      if (next === undefined) focusOn($, `tab-${now.tab}`)
+      else await goTo($, repo, now.tab, next)
+
+      return left
+    }
+
+    // The label of a row's button is its name, which says the row too; its child is what is drawn.
     // Merge or Close: a button, then Cancel and Confirm, then what is running.
     const guarded = (kind: Ask['kind'], number: number, head: string, isPrimary: boolean) => {
       const verb = kind === 'merge' ? 'Merge' : 'Close'
+      const repo = list?.repo
+      if (!repo) return null
       if (now.busy?.kind === kind && now.busy.number === number) {
         return <Text dimColor>{kind === 'merge' ? 'Merging' : 'Closing'} #{number}…</Text>
       }
       if (isSame(now.ask, kind, number)) {
         return (
           <Box gap="sm">
-            <Button key={`cancel-${number}`} label="Cancel" onPress={() => patch($, { ask: null })} />
+            <Button
+              key={`cancel-${number}`}
+              label={`Cancel ${kind} of #${number}`}
+              hotkey={rowKey(number, KEYS.no)}
+              onPress={onRow(number, () => cancelAsk(`${kind}-${number}`))}
+            >
+              Cancel
+            </Button>
             <Button
               key={`confirm-${kind}-${number}`}
               label={`Confirm ${kind} #${number}`}
+              hotkey={rowKey(number, KEYS.yes)}
               variant="primary"
-              onPress={() => (kind === 'merge' ? merge($, number) : close($, number))}
+              onPress={onRow(number, () => {
+                const onTaken = () => leaveRow(repo, number)
+
+                return kind === 'merge' ? merge($, repo, number, onTaken) : close($, repo, number, onTaken)
+              })}
             />
           </Box>
         )
@@ -918,10 +1117,13 @@ export const register: Register = on => {
       return (
         <Button
           key={`${kind}-${number}`}
-          label={verb}
+          label={`${verb} #${number}`}
+          hotkey={rowKey(number, KEYS[kind])}
           variant={isPrimary ? 'primary' : 'secondary'}
-          onPress={() => askFor($, kind, number, head)}
-        />
+          onPress={onRow(number, () => askFor($, repo, kind, number, head))}
+        >
+          {verb}
+        </Button>
       )
     }
 
@@ -933,16 +1135,30 @@ export const register: Register = on => {
       if (!repo) return null
       if (isStarting(kind, number)) return <Text dimColor>Starting…</Text>
       if (isChoosing(now.ask, kind, number, repo)) {
-        return <Button key={`cancel-${kind}-${number}`} label="Cancel" onPress={() => patch($, { ask: null })} />
+        return (
+          <Button
+            key={`cancel-${kind}-${number}`}
+            label={`Cancel ${kind} of #${number}`}
+            hotkey={rowKey(number, KEYS.no)}
+            onPress={onRow(number, () => cancelAsk(`${kind}-${number}`))}
+          >
+            Cancel
+          </Button>
+        )
       }
+
+      const shown = now.settings[`${kind}Label`] || WORK[kind].verb
 
       return (
         <Button
           key={`${kind}-${number}`}
-          label={now.settings[`${kind}Label`] || WORK[kind].verb}
+          label={`${shown} #${number}`}
+          hotkey={rowKey(number, KEYS.work)}
           variant={isPrimary ? 'primary' : 'secondary'}
-          onPress={() => pressWork($, kind, number, repo)}
-        />
+          onPress={onRow(number, () => pressWork($, kind, number, repo))}
+        >
+          {shown}
+        </Button>
       )
     }
 
@@ -962,10 +1178,13 @@ export const register: Register = on => {
             {options.map(({ id, name }, i) => (
               <Button
                 key={`pick-${kind}-${number}-${id || 'none'}`}
-                label={name}
+                label={`${WORK[kind].verb} #${number} with ${id ? name : 'no profile'}`}
+                hotkey={i ? undefined : rowKey(number, KEYS.yes)}
                 variant={i ? 'secondary' : 'primary'}
-                onPress={() => pick($, kind, number, repo, id)}
-              />
+                onPress={onRow(number, () => pick($, kind, number, repo, id))}
+              >
+                {name}
+              </Button>
             ))}
           </Box>
         </Box>
@@ -978,10 +1197,22 @@ export const register: Register = on => {
       return result && !isStarting(kind, number) && <Text color={COLOR[result.tone]}>{result.text}</Text>
     }
 
+    /** Comes first in its line, so that the buttons a row always has stay at the right edge, on a line of their own where they no longer fit. A row's page by a button: the link in its heading can't have a key, nor can Tab reach it. */
+    const openButton = (item: Row) => item.number === selected && list?.repo && (
+      <Button
+        key={`open-${item.number}`}
+        label={`Open #${item.number}`}
+        hotkey={KEYS.open}
+        onPress={onRow(item.number, () => (list.repo ? openPage($, list, list.repo, now.tab, item) : undefined))}
+      >
+        Open
+      </Button>
+    )
+
     // One link, not two: a terminal without links writes the address after each.
     const heading = (item: Row) => (
       <Box flexDirection="column">
-        <Text weight="medium" maxLines={2}><Link href={item.url} label={`#${item.number} ${item.title}`} /></Text>
+        <Text weight="medium" maxLines={2}>{item.number === selected && <Text color="suggestion">▸ </Text>}<Link href={item.url} label={`#${item.number} ${item.title}`} /></Text>
         <Text dimColor={!item.description} wrap="truncate-end" maxLines={1}>
           {item.description || 'No description'}
         </Text>
@@ -1010,7 +1241,7 @@ export const register: Register = on => {
       const isReady = pr.tone === 'good'
 
       return (
-        <Box flexDirection="column">
+        <Box key={`row-${pr.number}`} flexDirection="column">
           {heading(pr)}
           <Text dimColor wrap="truncate-end">
             {/* A long branch is what gets cut, never the age the list goes by. */}
@@ -1019,7 +1250,8 @@ export const register: Register = on => {
           {now.order.prs === 'label' && pr.labels.length > 0 && labelLine(sortLabels(pr.labels))}
           <Box justifyContent="space-between" alignItems="center" gap="sm" flexWrap="wrap">
             <Text color={COLOR[pr.tone]}>{MARK[pr.tone]} {pr.state}</Text>
-            <Box gap="sm">
+            <Box flexGrow={1} justifyContent="flex-end" columnGap="sm" flexWrap="wrap">
+              {!isAsking && openButton(pr)}
               {!isAsking && work('review', pr.number, !isReady)}
               {guarded('merge', pr.number, pr.head, isReady)}
             </Box>
@@ -1059,6 +1291,11 @@ export const register: Register = on => {
     const piloted = list?.repo && now.autopilot?.repo === list.repo.url ? list.repo : null
     const checked = checkedIn(list, now.autopilot)
 
+    const cancelAsk = async (button: string) => {
+      await patch($, { ask: null })
+      focusOn($, button)
+    }
+
     // The way into auto-pilot mode; in it, Start and the way out.
     const autopilotBar = ({ repo, issues }: Listing) => {
       if (!repo) return null
@@ -1074,7 +1311,7 @@ export const register: Register = on => {
 
         return (
           <Box flexDirection="column">
-            <Box><Button key="autopilot" label={now.settings.autopilotLabel || WORK.autopilot.verb} hotkey="p" onPress={() => enterAutopilot($, repo)} /></Box>
+            <Box><Button key="autopilot" label={now.settings.autopilotLabel || WORK.autopilot.verb} hotkey={KEYS.autopilot} onPress={() => enterAutopilot($, repo)} /></Box>
             {said}
           </Box>
         )
@@ -1088,14 +1325,19 @@ export const register: Register = on => {
               {unseen > 0 && `, ${unseen} hidden by the ${hiddenBy}`}
             </Text>
             <Box gap="sm">
-              <Button key="autopilot-cancel" label="Cancel" hotkey="p" onPress={() => patch($, { autopilot: null })} />
+              <Button key="autopilot-cancel" label="Cancel" hotkey={KEYS.autopilot} onPress={() => leaveAutopilot($)} />
               {checked.length > 0 && (
                 <Button
                   key="autopilot-start"
                   label={`Start ${checked.length}`}
-                  hotkey="s"
+                  hotkey={KEYS.start}
                   variant="primary"
-                  onPress={() => startAutopilot($, repo)}
+                  onPress={() => {
+                    // The bar's buttons are away until the session has started.
+                    focusOn($, 'tab-issues')
+
+                    return startAutopilot($, repo)
+                  }}
                 />
               )}
             </Box>
@@ -1117,10 +1359,13 @@ export const register: Register = on => {
       return isStarting('autopilot') ? <Text dimColor>{label}</Text> : (
         <Button
           key={`check-${number}`}
-          label={label}
+          label={`${label} #${number}`}
+          hotkey={rowKey(number, KEYS.check)}
           variant={isChecked ? 'primary' : 'secondary'}
-          onPress={() => toggleCheck($, repo, number)}
-        />
+          onPress={onRow(number, () => toggleCheck($, repo, number))}
+        >
+          {label}
+        </Button>
       )
     }
 
@@ -1135,16 +1380,20 @@ export const register: Register = on => {
       ]
 
       return (
-        <Box flexDirection="column">
+        <Box key={`row-${issue.number}`} flexDirection="column">
           {heading(issue)}
           <Text dimColor wrap="truncate-end">
             {[issue.author, ...(isByOpened('issues') ? [said, ...why] : [...why, said])].join(' · ')}
           </Text>
           {issue.labels.length > 0 && labelLine(now.order.issues === 'label' ? sortLabels(issue.labels) : issue.labels)}
           {piloted ? (
-            <Box justifyContent="flex-end">{checkbox(piloted, issue.number)}</Box>
+            <Box justifyContent="flex-end" columnGap="sm" flexWrap="wrap">
+              {openButton(issue)}
+              {checkbox(piloted, issue.number)}
+            </Box>
           ) : (
-            <Box justifyContent="flex-end" gap="sm">
+            <Box justifyContent="flex-end" columnGap="sm" flexWrap="wrap">
+              {!isAsking && openButton(issue)}
               {guarded('close', issue.number, '', false)}
               {!isAsking && work('resolve', issue.number, true)}
             </Box>
@@ -1233,9 +1482,10 @@ export const register: Register = on => {
               <Button
                 key="clear-search"
                 label="Clear"
+                hotkey={KEYS.clear}
                 onPress={() => {
-                  // The button goes with what it clears; the keyboard, if it was on it, goes to the field.
-                  void $.ui.focus({ requestId: PANE, key: `search-${tab}` }).catch(() => undefined)
+                  // The button goes with what it clears. Not to the field, where the next key would be text.
+                  focusOn($, `tab-${tab}`)
 
                   return narrow($, repo, tab, ALL)
                 }}
@@ -1366,8 +1616,8 @@ export const register: Register = on => {
           {why && <Text color="error">{why}</Text>}
           <Box justifyContent="flex-end" gap="sm">
             {old && <Button key="delete-profile" label="Delete" onPress={() => deleteProfile($, id)} />}
-            <Button key="cancel-profile" label="Cancel" onPress={() => settleProfile($, id, null)} />
-            <Button key="save-profile" label="Save" variant="primary" onPress={() => saveProfile($, id)} />
+            <Button key="cancel-profile" label="Cancel" hotkey={KEYS.no} onPress={() => settleProfile($, id, null)} />
+            <Button key="save-profile" label="Save" hotkey={KEYS.yes} variant="primary" onPress={() => saveProfile($, id)} />
           </Box>
         </Box>
       )
@@ -1381,20 +1631,21 @@ export const register: Register = on => {
         <Box flexDirection="column">
           <Text weight="medium">Profiles</Text>
           <Text dimColor>A model and a thinking level for the sessions that Review and Resolve start.</Text>
-          {profiles.map(profile => (
+          {profiles.map((profile, i) => (
             profileDraft?.profile.id === profile.id ? profileForm(profileDraft) : (
               <Box key={`profile-${profile.id}`} justifyContent="space-between" alignItems="center" gap="sm">
                 <Box flexShrink={1} flexDirection="column">
                   <Text wrap="truncate-end">{profile.name}</Text>
                   {startProblem(profile)
                     ? <Text color="error">Can't be used. {startProblem(profile)}</Text>
-                    : <Text dimColor wrap="truncate-end">{runsOn(profile)}</Text>}
+                    : <Text dimColor>{runsOn(profile)}</Text>}
                 </Box>
                 {/* One at a time: another would take the place of what is typed. */}
                 {!profileDraft && (
                   <Button
                     key={`edit-profile-${profile.id}`}
                     label="Change"
+                    hotkey={profileKey(i)}
                     onPress={() => openProfile($, { profile, old: profile, why: null })}
                   />
                 )}
@@ -1403,7 +1654,7 @@ export const register: Register = on => {
           ))}
           {profileDraft && !profiles.some(one => one.id === profileDraft.profile.id) && profileForm(profileDraft)}
           {!profileDraft && (
-            <Box><Button key="add-profile" label="Add a profile" onPress={async () => openProfile($, await newProfile($))} /></Box>
+            <Box><Button key="add-profile" label="Add a profile" hotkey={KEYS.addProfile} onPress={async () => openProfile($, await newProfile($))} /></Box>
           )}
           {profiles.length > 0 && PROFILED.map(kind => (
             <Select
@@ -1424,7 +1675,7 @@ export const register: Register = on => {
         <Box flexDirection="column">
           <Text weight="medium">After a merge</Text>
           <Box flexDirection="column" gap="sm">
-            {AFTER_MERGE.map(({ value, label, means }) => {
+            {AFTER_MERGE.map(({ value, label, hotkey, means }) => {
               const isChosen = now.settings.afterMerge === value
 
               return (
@@ -1433,6 +1684,7 @@ export const register: Register = on => {
                     <Button
                       key={`after-merge-${value}`}
                       label={`${isChosen ? '●' : '○'} ${label}`}
+                      hotkey={hotkey}
                       variant={isChosen ? 'primary' : 'secondary'}
                       onPress={() => choose($, { afterMerge: value })}
                     />
@@ -1448,11 +1700,35 @@ export const register: Register = on => {
       </Box>
     )
 
+    const keysPage = () => (
+      <Box flexDirection="column" gap="md">
+        {keyList(now.settings).map(({ title, keys }) => (
+          <Box key={`keys-${title}`} flexDirection="column">
+            <Text weight="medium">{title}</Text>
+            {keys.map(({ key, does }) => (
+              <Box gap="sm">
+                <Box width={3} flexShrink={0}><Text color="suggestion">{key}</Text></Box>
+                <Box flexShrink={1}><Text>{does}</Text></Box>
+              </Box>
+            ))}
+          </Box>
+        ))}
+        <Box flexDirection="column">
+          <Text weight="medium">Without a key</Text>
+          <Text>
+            Tab goes to the search, the sort, the filters, the other profiles offered and the rest of the settings; Enter
+            presses or picks. In a text field every key is text, until Tab leaves it.
+          </Text>
+        </Box>
+      </Box>
+    )
+
     const isInSettings = now.page === 'settings'
+    const isInKeys = now.page === 'keys'
     // Above the settings, which can be longer than the panel is high.
     const notice = now.notice && <Text color={COLOR[now.notice.tone]}>{now.notice.text}</Text>
-    /** The settings take the place of the lists. */
-    const shown = isInSettings ? null : list
+    /** The settings and the keys take the place of the lists. */
+    const shown = now.page === 'lists' ? list : null
     const service = now.service && SERVICES[now.service.state]
     const rows = now.tab === 'prs' ? (shown?.prs ?? []) : (shown?.issues ?? [])
     const rowsError = now.tab === 'prs' ? list?.prsError : list?.issuesError
@@ -1466,38 +1742,68 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap="md">
         <Box flexDirection="column">
-          <Box justifyContent="space-between" alignItems="center" gap="sm">
+          <Box justifyContent="space-between" alignItems="center" columnGap="sm" flexWrap="wrap">
             {list?.repo
               ? <Link href={list.repo.url} label={list.repo.name} />
               : <Text dimColor wrap="truncate-start">{list?.root ?? 'Reading the repo…'}</Text>}
-            <Button
-              key="refresh"
-              label={now.isLoading ? 'Refreshing…' : 'Refresh'}
-              hotkey="r"
-              dimColor
-              onPress={async () => {
-                await patch($, { ask: null, notice: null })
-                await refresh($)
-              }}
-            />
+            <Box flexGrow={1} justifyContent="flex-end" gap="sm">
+              {list?.repo && (
+                <Button
+                  key="open-repo"
+                  label="Open repo"
+                  hotkey={KEYS.repo}
+                  dimColor
+                  onPress={() => (list.repo ? openPage($, list, list.repo, now.tab) : undefined)}
+                />
+              )}
+              <Button
+                key="refresh"
+                // As wide as the other: a wider one could wrap the line, and move all below it, at each refresh.
+                label={now.isLoading ? 'Loading' : 'Refresh'}
+                hotkey={KEYS.refresh}
+                dimColor
+                onPress={async () => {
+                  // Takes a question back, and with it the Cancel that the keyboard may be on.
+                  if (now.ask) focusOn($, 'refresh')
+                  await patch($, { ask: null, notice: null })
+                  await refresh($)
+                }}
+              />
+            </Box>
           </Box>
-          <Box justifyContent={now.isOnGitHub ? 'space-between' : 'flex-end'} alignItems="center" gap="sm">
+          <Box justifyContent={now.isOnGitHub ? 'space-between' : 'flex-end'} alignItems="center" columnGap="sm" flexWrap="wrap">
             {now.isOnGitHub && (service
               ? <Text color={service.color}>{service.mark} GitHub {service.word}</Text>
               : <Text dimColor>GitHub status…</Text>)}
-            {/* One key for both, so that the keyboard stays on it. */}
-            <Button
-              key="settings"
-              label={isInSettings ? 'Close settings' : 'Settings'}
-              hotkey=","
-              dimColor
-              onPress={() => (isInSettings ? patch($, { page: 'lists' }) : openSettings($))}
-            />
+            {/* One key to open and to close each, so that the keyboard stays on it; pressed from a row, it goes there. */}
+            <Box flexGrow={1} justifyContent="flex-end" gap="sm">
+              <Button
+                key="keys"
+                label={isInKeys ? 'Close keys' : 'Keys'}
+                hotkey={KEYS.keys}
+                dimColor
+                onPress={async () => {
+                  await patch($, { page: isInKeys ? 'lists' : 'keys', ask: null })
+                  focusOn($, 'keys')
+                }}
+              />
+              <Button
+                key="settings"
+                label={isInSettings ? 'Close settings' : 'Settings'}
+                hotkey={KEYS.settings}
+                dimColor
+                onPress={async () => {
+                  await (isInSettings ? patch($, { page: 'lists' }) : openSettings($))
+                  focusOn($, 'settings')
+                }}
+              />
+            </Box>
           </Box>
         </Box>
 
-        {isInSettings && notice}
+        {!shown && notice}
         {isInSettings && settingsPage()}
+        {isInKeys && keysPage()}
         {shown?.error != null && (
           <Box flexDirection="column">
             <Text color="error">{shown.error}</Text>
@@ -1506,13 +1812,15 @@ export const register: Register = on => {
         )}
 
         {shown?.repo && (
-          <Box gap="sm">
-            {tabButton('prs', `Pull requests ${shown.prs.length}`, '1')}
-            {tabButton('issues', `Issues ${shown.issues.length}`, '2')}
+          <Box columnGap="sm" flexWrap="wrap">
+            {tabButton('prs', `Pull requests ${shown.prs.length}`, KEYS.prs)}
+            {tabButton('issues', `Issues ${shown.issues.length}`, KEYS.issues)}
+            {numbers.length > 0 && stepButton(shown.repo, 1)}
+            {numbers.length > 0 && stepButton(shown.repo, -1)}
           </Box>
         )}
 
-        {!isInSettings && notice}
+        {shown && notice}
         {shown?.repo && rowsError && <Text color="error">{rowsError}</Text>}
         {shown?.repo && !rowsError && rows.length === 0 && <Text dimColor>No open {noun}.</Text>}
 
