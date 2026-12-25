@@ -110,7 +110,7 @@ Titles and descriptions are never put in the prompt, since anyone can write thos
 
 With either one, a repo whose own GitHub setting deletes merged branches still does that; the panel then leaves it to GitHub.
 
-The panel never deletes a fork's branch, the default branch, the branch merged into, or one that another listed pull request uses. It also keeps the branch when GitHub doesn't say enough to rule those out, or when something was pushed to it since the merge. A merge that waits for its checks or the merge queue keeps its branch too: the panel doesn't follow it further.
+The panel never deletes a fork's branch, the default branch, the branch merged into, or one that another open pull request of the repo uses, to merge from or into. It asks GitHub for those again after the merge, so the ones not listed count too. It also keeps the branch when GitHub doesn't say enough to rule those out, or when something was pushed to it since the merge. A merge that waits for its checks or the merge queue keeps its branch too: the panel doesn't follow it further.
 
 After the merge, the panel says whether the branch was deleted, or why not. If the delete fails, the pull request is merged all the same. A setting that can't be saved isn't changed, and the panel says so.
 

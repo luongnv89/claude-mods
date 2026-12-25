@@ -33,6 +33,11 @@ export const mergeArgs = (repo: Repo, method: MergeMethod, number: number, head:
 export const prStateArgs = (repo: Repo, number: number) => [
   'pr', 'view', String(number), ...repoFlag(repo), '--json', 'state,headRefName,baseRefName,isCrossRepository',
 ]
+/** The open pull requests into a branch, or from one of its name, forks' too. The name is anyone's text: `=` keeps it a value. */
+export const usersArgs = (repo: Repo, side: 'base' | 'head', ref: string) => [
+  'pr', 'list', ...repoFlag(repo), '--state', 'open', '--limit', String(LIMIT), `--${side}=${ref}`,
+  '--json', 'number,headRefName,baseRefName,isCrossRepository',
+]
 export const closeArgs = (repo: Repo, number: number) => [
   'issue', 'close', String(number), ...repoFlag(repo),
 ]
@@ -51,7 +56,7 @@ const isBranchName = (ref: string) =>
   !/[\x00-\x20\x7f~^:?*[\\\p{Cs}]|\.\.|@\{/u.test(ref) && ref.split('/').every(part => part && !part.startsWith('.'))
 
 /** Why the panel must not delete a pull request's branch; null when it may. What GitHub didn't tell keeps it. */
-export function keptBecause(repo: Repo, prs: PullRequest[], { number, ref, base, isFork }: Branch): string | null {
+export function keptBecause(repo: Repo, prs: Branch[], { number, ref, base, isFork }: Branch): string | null {
   if (isFork !== false) return isFork ? "it's in a fork" : "GitHub didn't say whether it's in a fork"
   if (!ref || !base || !repo.defaultBranch) return "GitHub didn't say which branch is which"
   if (ref === repo.defaultBranch) return "it's the default branch"
@@ -210,6 +215,17 @@ export function parseSent(json: string, number: number): Branch & { state?: stri
     return { ...branchOf(number, raw), state: raw.state }
   } catch {
     return branchOf(number, {})
+  }
+}
+
+/** What `usersArgs` asked for; null when gh's answer can't be read. */
+export function parseUsers(json: string): Branch[] | null {
+  try {
+    const users = (JSON.parse(json) as (RawBranch & { number: number })[]).map(raw => branchOf(raw.number, raw))
+
+    return users.every(user => user.number && user.ref && user.base) ? users : null
+  } catch {
+    return null
   }
 }
 

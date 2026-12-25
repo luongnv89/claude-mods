@@ -5,7 +5,7 @@ import type { Ask, Branch, Issue, Listing, Narrowing, Notice, Opened, Order, Pul
 import {
   CLOSES_ARGS, ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS, STATES,
   age, closeArgs, deleteBranchArgs, firstLine, fitLabels, hasGitHubRemote, isGitHubUrl, keptBecause, mergeArgs,
-  parseCloses, parseIssues, parsePrs, parseRepo, parseSent, parseService, prStateArgs, shorten, tipArgs,
+  parseCloses, parseIssues, parsePrs, parseRepo, parseSent, parseService, parseUsers, prStateArgs, shorten, tipArgs, usersArgs,
 } from './github'
 import {
   DISMISS_TOOL, START_TOOL, WORK,
@@ -72,7 +72,7 @@ const AFTER_MERGE: { value: Settings['afterMerge']; label: string; means: string
   {
     value: 'delete', label: 'Delete the branch',
     means: "Once the pull request is merged, the panel deletes its branch on GitHub. It never deletes a fork's branch, "
-      + 'the default one, the one merged into or one that another listed pull request uses.',
+      + 'the default one, the one merged into or one that another open pull request uses.',
   },
 ]
 const inWords = new Intl.ListFormat('en')
@@ -303,6 +303,22 @@ async function takeAnswer($: $, kind: Ask['kind'], number: number): Promise<Ask 
   return taken
 }
 
+/** Why a branch must stay for another open pull request, as GitHub has them now; null when none uses it. */
+async function usedBy($: $, root: string, repo: Repo, merged: Branch): Promise<string | null> {
+  const answers = await Promise.all(
+    (['base', 'head'] as const).map(side => gh($, usersArgs(repo, side, merged.ref), root)),
+  )
+  const unsure = "couldn't tell whether another open pull request uses it"
+  const refused = answers.find(ran => !ran.ok)
+  if (refused) return `${unsure} (${refused.reason})`
+  const users = answers.map(ran => parseUsers(ran.stdout))
+  const why = keptBecause(repo, users.flatMap(some => some ?? []), merged)
+  if (why) return why
+
+  // A full answer may leave out the one that does.
+  return users.some(some => !some || some.length >= LIMIT) ? unsure : null
+}
+
 /** Deletes the branch of a pull request that is merged, and says how that went; the merge stands either way. */
 async function deleteBranch($: $, { root, prs }: Listing, repo: Repo, merged: Branch, head: string): Promise<Notice> {
   const done = `Merged #${merged.number}`
@@ -315,6 +331,9 @@ async function deleteBranch($: $, { root, prs }: Listing, repo: Repo, merged: Br
   if (why) return kept(why)
   // Its row is gone already, and no other merge can start before this ends.
   await patch($, { notice: { tone: 'wait', text: `${done}. Deleting its branch…` } })
+  // The list holds only so many, and may be minutes old.
+  const use = await usedBy($, root, repo, merged)
+  if (use) return kept(use)
   const tip = await gh($, tipArgs(repo, merged.ref), root)
   if (!tip.ok) return tip.reason.includes('HTTP 404') ? gone : failed(tip.reason)
   // Something pushed since the merge would be lost with it.
@@ -930,21 +949,25 @@ export const register: Register = on => {
     const settingsPage = () => (
       <Box flexDirection="column">
         <Text weight="medium">After a merge</Text>
-        <Box gap="sm" flexWrap="wrap">
-          {AFTER_MERGE.map(({ value, label }) => {
+        <Box flexDirection="column" gap="sm">
+          {AFTER_MERGE.map(({ value, label, means }) => {
             const isChosen = now.settings.afterMerge === value
 
             return (
-              <Button
-                key={`after-merge-${value}`}
-                label={`${isChosen ? '●' : '○'} ${label}`}
-                variant={isChosen ? 'primary' : 'secondary'}
-                onPress={() => changeSettings($, { afterMerge: value })}
-              />
+              <Box key={value} flexDirection="column">
+                <Box>
+                  <Button
+                    key={`after-merge-${value}`}
+                    label={`${isChosen ? '●' : '○'} ${label}`}
+                    variant={isChosen ? 'primary' : 'secondary'}
+                    onPress={() => changeSettings($, { afterMerge: value })}
+                  />
+                </Box>
+                <Text dimColor>{means}</Text>
+              </Box>
             )
           })}
         </Box>
-        <Text dimColor>{AFTER_MERGE.find(({ value }) => value === now.settings.afterMerge)?.means}</Text>
       </Box>
     )
 

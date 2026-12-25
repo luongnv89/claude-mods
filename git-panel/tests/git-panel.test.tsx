@@ -41,6 +41,14 @@ const issue = (number: number) => ({
 const merged = (number: number, more = {}) =>
   JSON.stringify({ state: 'MERGED', headRefName: `b${number}`, baseRefName: 'main', isCrossRepository: false, ...more })
 
+/** What `gh pr list` says of these: all of them, or those into or from the branch it names. */
+const prList = (prs: ReturnType<typeof pr>[], args: string[]) => {
+  const named = (flag: string) => args.find(arg => arg.startsWith(flag))?.slice(flag.length)
+  const [base, head] = [named('--base='), named('--head=')]
+
+  return JSON.stringify(prs.filter(one => (base ?? one.baseRefName) === one.baseRefName && (head ?? one.headRefName) === one.headRefName))
+}
+
 type Answer = { text: string; isError?: true } | { deny: string }
 type Ran = { exitCode?: number; stdout?: string; stderr?: string }
 type World = {
@@ -174,7 +182,7 @@ function world(on: On, w: World = {}) {
     if (own) return answer(own.stdout ?? '', own.exitCode ?? 0, own.stderr ?? '')
     const verb = `${argv[1]} ${argv[2]}`
     if (verb === 'repo view') return answer(JSON.stringify(REPO))
-    if (verb === 'pr list') return answer(JSON.stringify([pr(12), pr(13, { isDraft: true })]))
+    if (verb === 'pr list') return answer(prList([pr(12), pr(13, { isDraft: true })], argv))
     if (verb === 'issue list') return answer(JSON.stringify([issue(7)]))
     if (verb === 'pr view') return answer(merged(Number(argv[3])))
     // Where a branch of `pr` points.
@@ -1722,6 +1730,9 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     expect(await ui.find({ key: 'merge-12' })).toBeUndefined()
     expect((await ui.find({ key: 'after-merge-keep' }))?.text).toContain('● Keep the branch')
     expect((await ui.find({ key: 'after-merge-delete' }))?.text).toContain('○ Delete the branch')
+    // What each does can be read before either is pressed.
+    expect(await says(ui, /The panel leaves the branch on GitHub/)).toBeDefined()
+    expect(await says(ui, /the panel deletes its branch on GitHub/)).toBeDefined()
     await ui.press({ key: 'after-merge-delete' })
     expect((await ui.find({ key: 'after-merge-delete' }))?.text).toContain('● Delete the branch')
     expect(await says(ui, /the panel deletes its branch on GitHub/)).toBeDefined()
@@ -1828,6 +1839,7 @@ for (const [what, facts, why] of [
   ['a branch without a name', { headRefName: '' }, "GitHub didn't say which branch is which"],
   ['a branch whose name leads elsewhere', { headRefName: '../../../..' }, "its name isn't one git takes"],
   ['a branch another one merges into', { headRefName: 'stack' }, '#14 uses it too'],
+  ['a branch another one is from', { headRefName: 'b14' }, '#14 uses it too'],
 ] as const) {
   const others = [pr(14, { baseRefName: 'stack' })]
   test(`${what} is never deleted, and the question says why`, async ($, on) => {
@@ -1906,10 +1918,55 @@ for (const [how, tip, del, text, color] of [
     expect(w.calls()).toEqual(del ? [TIP, DELETE] : [TIP])
     // The list is read again all the same.
     const verbs = w.ran.map(argv => `${argv[1]} ${argv[2]}`)
-    expect(verbs.slice(verbs.indexOf('pr view'))).toContain('pr list')
+    expect(verbs.slice(verbs.lastIndexOf(del ? 'api -X' : 'api --hostname'))).toContain('pr list')
     await ui.unmount()
   })
 }
+
+const isLookup = (args: string[]) => args.includes('--state')
+const LOOKUPS = ['--base=b12', '--head=b12'].map(named => [
+  'gh', 'pr', 'list', '-R', 'github.com/acme/app', '--state', 'open', '--limit', '50', named,
+  '--json', 'number,headRefName,baseRefName,isCrossRepository',
+])
+const UNSURE = "couldn't tell whether another open pull request uses it"
+const full = (more: object) => ({ stdout: JSON.stringify(Array.from({ length: 50 }, (_, i) => pr(100 + i, more))) })
+const lookup = (named: string, answer: Ran) => (args: string[]) => args.includes(named) ? answer : undefined
+
+// None of it is in the list that the panel read before the merge.
+for (const [what, gh, why] of [
+  ['a new pull request merges into it', args => isLookup(args) ? { stdout: prList([pr(12), pr(99, { baseRefName: 'b12' })], args) } : undefined, '#99 uses it too'],
+  ['a new pull request is from it', args => isLookup(args) ? { stdout: prList([pr(12), pr(99, { headRefName: 'b12' })], args) } : undefined, '#99 uses it too'],
+  ["those into it can't be read", lookup('--base=b12', { exitCode: 1, stderr: 'HTTP 502' }), `${UNSURE} (HTTP 502)`],
+  ["those from it can't be read", lookup('--head=b12', { exitCode: 1, stderr: 'HTTP 502' }), `${UNSURE} (HTTP 502)`],
+  ['the answer is nonsense', lookup('--head=b12', { stdout: 'oops' }), UNSURE],
+  ['the answer is no list', lookup('--base=b12', { stdout: '{}' }), UNSURE],
+  ['the answer lacks a name', lookup('--base=b12', { stdout: '[{"number":99}]' }), UNSURE],
+  ['the answer is full, and may be cut', lookup('--head=b12', full({ headRefName: 'b12', isCrossRepository: true })), UNSURE],
+] as [string, NonNullable<World['gh']>, string][]) {
+  test(`the branch is kept when ${what}`, async ($, on) => {
+    const w = world(on, { store: DELETING, gh })
+    const ui = await open($, w)
+    await confirmMerge(ui, w)
+    expect(await says(ui, `Merged #12. Its branch is kept: ${why}.`)).toBeDefined()
+    expect(w.calls()).toEqual([])
+    await ui.unmount()
+  })
+}
+
+test("a fork's branch of the same name keeps no branch, and the others are asked for after the merge", async ($, on) => {
+  const w = world(on, {
+    store: DELETING,
+    gh: args => args[0] === 'pr' && args[1] === 'list'
+      ? { stdout: prList([pr(12), pr(14, { headRefName: 'b12', isCrossRepository: true })], args) } : undefined,
+  })
+  const ui = await open($, w)
+  await confirmMerge(ui, w)
+  expect(await says(ui, 'Merged #12 and deleted its branch.')).toBeDefined()
+  expect(w.calls()).toEqual([TIP, DELETE])
+  const seen = w.ran.findIndex(argv => argv[2] === 'view' && argv[1] === 'pr')
+  expect(w.ran.slice(seen + 1, seen + 5)).toEqual([...LOOKUPS, ['gh', 'api', ...TIP], ['gh', 'api', ...DELETE]])
+  await ui.unmount()
+})
 
 test('while the branch is being deleted, the panel says that the merge is done', async ($, on) => {
   let answer = (_: Ran) => {}
