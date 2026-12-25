@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Ask, Issue, Listing, Narrowing, Notice, Opened, Order, PullRequest, Repo, Row, Service, View } from '../types'
+import type { Ask, Branch, Issue, Listing, Narrowing, Notice, Opened, Order, PullRequest, Repo, Row, Service, Settings, View } from '../types'
 import {
   CLOSES_ARGS, ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS, STATES,
-  age, closeArgs, firstLine, fitLabels, hasGitHubRemote, isGitHubUrl, mergeArgs, parseCloses, parseIssues, parsePrs,
-  parseRepo, parseService, prStateArgs, shorten,
+  age, closeArgs, deleteBranchArgs, firstLine, fitLabels, hasGitHubRemote, isGitHubUrl, keptBecause, mergeArgs,
+  parseCloses, parseIssues, parsePrs, parseRepo, parseSent, parseService, prStateArgs, shorten, tipArgs,
 } from './github'
 import {
   DISMISS_TOOL, START_TOOL, WORK,
@@ -14,6 +14,7 @@ import {
 } from './launch'
 import type { Job } from './launch'
 import { ALL, closersOf, isOpened, isOrder, passes, searchAfter, searchOf, sortLabels, visibleRows } from './rows'
+import { DEFAULTS, parseSettings, withChange } from './settings'
 
 const PANE = 'git-panel'
 const TITLE = 'Git Panel'
@@ -28,6 +29,7 @@ const TOAST_MS = 10_000
 const IDD_URL = 'https://luongnv.com/idd'
 // The list chosen last, in the store that all sessions share.
 const TAB = 'tab'
+const SETTINGS = 'settings'
 const COLOR = { good: 'success', wait: 'warning', bad: 'error', held: 'inactive', none: 'inactive' } as const
 // One shape for each state, so that it reads without color too.
 const MARK = { good: '✓', wait: '◷', bad: '✗', held: '◌', none: '○' } as const
@@ -62,15 +64,27 @@ const STATUSES = {
   // Not called a status: sorted by that, issues go by whether they're assigned.
   issues: { label: 'PR', options: [ANY, { value: 'yes', label: 'Has one' }, { value: 'no', label: 'None listed' }] },
 }
+const AFTER_MERGE: { value: Settings['afterMerge']; label: string; means: string }[] = [
+  {
+    value: 'keep', label: 'Keep the branch',
+    means: "The panel leaves the branch on GitHub. The repo's own setting there still applies.",
+  },
+  {
+    value: 'delete', label: 'Delete the branch',
+    means: "Once the pull request is merged, the panel deletes its branch on GitHub. It never deletes a fork's branch, "
+      + 'the default one, the one merged into or one that another listed pull request uses.',
+  },
+]
 const inWords = new Intl.ListFormat('en')
 
 const EMPTY_VIEW: View = {
+  page: 'lists', settings: DEFAULTS,
   tab: 'prs', folder: null, isLoading: false, ask: null, busy: null,
   starting: [], results: {}, occupied: [], notice: null, autopilot: null, search: null,
   order: { prs: 'newest', issues: 'newest' }, isOnGitHub: false, service: null,
 }
-const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-5' })
-const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-8' })
+const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-6' })
+const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-9' })
 
 type $ = EngineInterface
 type Ran = { ok: boolean; stdout: string; reason: string }
@@ -88,6 +102,30 @@ async function lastTab($: $): Promise<View['tab']> {
 async function chooseTab($: $, tab: View['tab']) {
   await patch($, { tab, ask: null })
   await $.store.set(TAB, tab).catch(() => undefined)
+}
+
+// Read again where it counts, since another session may have changed them. A store
+// that can't be read gives the defaults, which delete nothing.
+async function loadSettings($: $): Promise<Settings> {
+  const settings = parseSettings(await $.store.get(SETTINGS).catch(() => undefined))
+  await patch($, { settings })
+
+  return settings
+}
+
+/** A choice that can't be kept is not taken: the next merge would go by the one in the store. */
+async function changeSettings($: $, change: Partial<Settings>) {
+  try {
+    await $.store.set(SETTINGS, withChange(await $.store.get(SETTINGS), change))
+  } catch (error) {
+    return void (await patch($, { notice: { tone: 'bad', text: `Couldn't save the setting: ${reasonOf(error)}` } }))
+  }
+  await update($, view, now => ({ ...now, settings: { ...now.settings, ...change }, notice: null }))
+}
+
+async function openSettings($: $) {
+  await loadSettings($)
+  await patch($, { page: 'settings', ask: null })
 }
 
 // An app-launched session may not have Homebrew on its PATH. Found once, by a
@@ -243,7 +281,12 @@ const isSame = (ask: Ask | null, kind: Ask['kind'], number: number) =>
 /** The first press of Merge or Close: only asks. */
 async function askFor($: $, kind: Ask['kind'], number: number, head: string) {
   const at = await $.clock.now()
-  await update($, view, now => (now.busy ? now : { ...now, ask: { kind, number, head, at }, notice: null }))
+  const isDeleting = kind === 'merge' && (await loadSettings($)).afterMerge === 'delete'
+  const list = await read($, listing)
+  const pr = list?.prs.find(one => one.number === number)
+  const isBranchToGo = isDeleting && !!pr && !!list?.repo && !list.repo.deletesBranch
+    && keptBecause(list.repo, list.prs, pr) === null
+  await update($, view, now => (now.busy ? now : { ...now, ask: { kind, number, head, at, isBranchToGo }, notice: null }))
 }
 
 /** The second press: takes the question, so only one press can ever act on it. */
@@ -260,6 +303,26 @@ async function takeAnswer($: $, kind: Ask['kind'], number: number): Promise<Ask 
   return taken
 }
 
+/** Deletes the branch of a pull request that is merged, and says how that went; the merge stands either way. */
+async function deleteBranch($: $, { root, prs }: Listing, repo: Repo, merged: Branch, head: string): Promise<Notice> {
+  const done = `Merged #${merged.number}`
+  const kept = (why: string): Notice => ({ tone: 'good', text: `${done}. Its branch is kept: ${why}.` })
+  const failed = (why: string): Notice => ({ tone: 'wait', text: `${done}, but couldn't delete its branch: ${why}` })
+  const gone: Notice = { tone: 'good', text: `${done}. Its branch was already gone.` }
+
+  // As GitHub says after the merge: the list may be older than a change of its base.
+  const why = keptBecause(repo, prs, merged)
+  if (why) return kept(why)
+  const tip = await gh($, tipArgs(repo, merged.ref), root)
+  if (!tip.ok) return tip.reason.includes('HTTP 404') ? gone : failed(tip.reason)
+  // Something pushed since the merge would be lost with it.
+  if (!head || tip.stdout.trim() !== head) return kept("it's no longer at the commit that merged")
+  const ran = await gh($, deleteBranchArgs(repo, merged.ref), root)
+  if (ran.ok) return { tone: 'good', text: `${done} and deleted its branch.` }
+
+  return ran.reason.includes('Reference does not exist') ? gone : failed(ran.reason)
+}
+
 async function merge($: $, number: number) {
   const ask = await takeAnswer($, 'merge', number)
   const list = await read($, listing)
@@ -273,18 +336,22 @@ async function merge($: $, number: number) {
   const ran = await gh($, mergeArgs(repo, list.repo.method, number, ask.head), root)
   // What GitHub says of it, not gh's exit code: a queue or auto-merge leaves it open.
   const seen = await gh($, prStateArgs(repo, number), root)
-  const state = seen.ok ? /"state"\s*:\s*"(\w+)"/.exec(seen.stdout)?.[1] : undefined
-  const isMerged = state === 'MERGED'
+  const sent = parseSent(seen.ok ? seen.stdout : '', number)
+  const isMerged = sent.state === 'MERGED'
+  const left = ask.isBranchToGo ? " The panel won't delete its branch." : ''
   if (isMerged) {
     await update($, listing, now => now && { ...now, prs: now.prs.filter(pr => pr.number !== number) })
   }
+  const notice: Notice | null = !isMerged ? null
+    : ask.isBranchToGo ? await deleteBranch($, list, repo, sent, ask.head)
+    : { tone: 'good', text: `Merged #${number}.` }
   await patch($, {
     busy: null,
-    notice: isMerged ? { tone: 'good', text: `Merged #${number}.` }
+    notice: notice ? notice
       : !ran.ok ? { tone: 'bad', text: `Can't merge #${number}: ${ran.reason}` }
-      : state === 'OPEN'
-        ? { tone: 'wait', text: `Merge of #${number} accepted; it's waiting for its checks or the merge queue.` }
-      : { tone: 'wait', text: `Merge sent for #${number}; refreshing the list to see its state.` },
+      : sent.state === 'OPEN'
+        ? { tone: 'wait', text: `Merge of #${number} accepted; it's waiting for its checks or the merge queue.${left}` }
+      : { tone: 'wait', text: `Merge sent for #${number}; refreshing the list to see its state.${left}` },
   })
   await refresh($)
 }
@@ -478,7 +545,7 @@ export const register: Register = on => {
     })
     // What was running under an earlier copy of this module is gone with it.
     await patch($, {
-      tab: await lastTab($), isLoading: false, ask: null, busy: null, starting: [], results: {}, notice: null,
+      tab: await lastTab($), page: 'lists', isLoading: false, ask: null, busy: null, starting: [], results: {}, notice: null,
     })
     // Once it's open: GitHub's status isn't asked for while the panel is closed.
     void openPane($).catch(() => undefined).then(() => refresh($))
@@ -493,7 +560,7 @@ export const register: Register = on => {
     const arg = e.args.trim()
     if (arg) {
       const home = (await $.env.get('HOME')) ?? ''
-      await patch($, { folder: arg === '.' ? null : arg.replace(/^~(?=\/|$)/, home), ask: null, notice: null })
+      await patch($, { folder: arg === '.' ? null : arg.replace(/^~(?=\/|$)/, home), page: 'lists', ask: null, notice: null })
     }
     const opened = await openPane($)
     void refresh($)
@@ -614,6 +681,15 @@ export const register: Register = on => {
     const ageOf = (item: Row, tab: View['tab']) =>
       isByOpened(tab) ? `opened ${age(item.createdAt, list?.fetchedAt ?? 0)} ago` : age(item.updatedAt, list?.fetchedAt ?? 0)
 
+    /** What becomes of the branch, for the question of a merge. */
+    const branchFate = (repo: Repo, pr: PullRequest) => {
+      const why = keptBecause(repo, list?.prs ?? [], pr)
+      if (repo.deletesBranch && !pr.isFork) return 'GitHub then deletes the branch.'
+      if (now.ask?.isBranchToGo && !why) return 'the panel then deletes its branch on GitHub.'
+
+      return `the branch is kept${now.settings.afterMerge === 'delete' && why ? `: ${why}` : ''}.`
+    }
+
     const prRow = (pr: PullRequest) => {
       const isAsking = isSame(now.ask, 'merge', pr.number)
       const isReady = pr.tone === 'good'
@@ -633,10 +709,9 @@ export const register: Register = on => {
               {guarded('merge', pr.number, pr.head, isReady)}
             </Box>
           </Box>
-          {isAsking && (
+          {isAsking && list?.repo && (
             <Text color="warning">
-              {isReady ? '' : `${pr.state}. `}Merges into {list?.repo?.name} with {list?.repo?.method ?? 'no allowed method'};
-              {list?.repo?.deletesBranch ? ' GitHub then deletes the branch.' : ' the branch is kept.'}
+              {isReady ? '' : `${pr.state}. `}Merges into {list.repo.name} with {list.repo.method ?? 'no allowed method'}; {branchFate(list.repo, pr)}
             </Text>
           )}
           {outcome('review', pr.number)}
@@ -850,8 +925,32 @@ export const register: Register = on => {
       )
     }
 
+    const settingsPage = () => (
+      <Box flexDirection="column">
+        <Text weight="medium">After a merge</Text>
+        <Box gap="sm" flexWrap="wrap">
+          {AFTER_MERGE.map(({ value, label }) => {
+            const isChosen = now.settings.afterMerge === value
+
+            return (
+              <Button
+                key={`after-merge-${value}`}
+                label={`${isChosen ? '●' : '○'} ${label}`}
+                variant={isChosen ? 'primary' : 'secondary'}
+                onPress={() => changeSettings($, { afterMerge: value })}
+              />
+            )
+          })}
+        </Box>
+        <Text dimColor>{AFTER_MERGE.find(({ value }) => value === now.settings.afterMerge)?.means}</Text>
+      </Box>
+    )
+
+    const isInSettings = now.page === 'settings'
+    /** The settings take the place of the lists. */
+    const shown = isInSettings ? null : list
     const service = now.service && SERVICES[now.service.state]
-    const rows = now.tab === 'prs' ? (list?.prs ?? []) : (list?.issues ?? [])
+    const rows = now.tab === 'prs' ? (shown?.prs ?? []) : (shown?.issues ?? [])
     const rowsError = now.tab === 'prs' ? list?.prsError : list?.issuesError
     const noun = now.tab === 'prs' ? 'pull requests' : 'issues'
     const done = inWords.format([
@@ -878,33 +977,44 @@ export const register: Register = on => {
               }}
             />
           </Box>
-          {now.isOnGitHub && (service
-            ? <Text color={service.color}>{service.mark} GitHub {service.word}</Text>
-            : <Text dimColor>GitHub status…</Text>)}
+          <Box justifyContent={now.isOnGitHub ? 'space-between' : 'flex-end'} alignItems="center" gap="sm">
+            {now.isOnGitHub && (service
+              ? <Text color={service.color}>{service.mark} GitHub {service.word}</Text>
+              : <Text dimColor>GitHub status…</Text>)}
+            {/* One key for both, so that the keyboard stays on it. */}
+            <Button
+              key="settings"
+              label={isInSettings ? 'Close settings' : 'Settings'}
+              hotkey=","
+              dimColor
+              onPress={() => (isInSettings ? patch($, { page: 'lists' }) : openSettings($))}
+            />
+          </Box>
         </Box>
 
-        {list?.error != null && (
+        {isInSettings && settingsPage()}
+        {shown?.error != null && (
           <Box flexDirection="column">
-            <Text color="error">{list.error}</Text>
+            <Text color="error">{shown.error}</Text>
             <Text dimColor>Open a session in a GitHub repo, or run /git-panel with a folder.</Text>
           </Box>
         )}
 
-        {list?.repo && (
+        {shown?.repo && (
           <Box gap="sm">
-            {tabButton('prs', `Pull requests ${list.prs.length}`, '1')}
-            {tabButton('issues', `Issues ${list.issues.length}`, '2')}
+            {tabButton('prs', `Pull requests ${shown.prs.length}`, '1')}
+            {tabButton('issues', `Issues ${shown.issues.length}`, '2')}
           </Box>
         )}
 
         {now.notice && <Text color={COLOR[now.notice.tone]}>{now.notice.text}</Text>}
-        {list?.repo && rowsError && <Text color="error">{rowsError}</Text>}
-        {list?.repo && !rowsError && rows.length === 0 && <Text dimColor>No open {noun}.</Text>}
+        {shown?.repo && rowsError && <Text color="error">{rowsError}</Text>}
+        {shown?.repo && !rowsError && rows.length === 0 && <Text dimColor>No open {noun}.</Text>}
 
-        {list?.repo && searchBar(list.repo, now.tab, noun)}
-        {list?.repo && now.tab === 'prs' && visible.prs.map(prRow)}
-        {list?.repo && now.tab === 'issues' && autopilotBar(list)}
-        {list?.repo && now.tab === 'issues' && visible.issues.map(issueRow)}
+        {shown?.repo && searchBar(shown.repo, now.tab, noun)}
+        {shown?.repo && now.tab === 'prs' && visible.prs.map(prRow)}
+        {shown?.repo && now.tab === 'issues' && autopilotBar(shown)}
+        {shown?.repo && now.tab === 'issues' && visible.issues.map(issueRow)}
         {rows.length === LIMIT && (
           <Text dimColor>
             {done ? `Only the ${LIMIT} most recent ${noun} are ${done}` : `The ${LIMIT} most recent ${noun}`};

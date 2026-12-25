@@ -6,17 +6,29 @@ export type Repo = {
   name: string
   url: string
   method: MergeMethod | null
+  /** GitHub itself deletes a merged branch of the repo. */
   deletesBranch: boolean
+  /** Null when GitHub didn't tell. */
+  defaultBranch: string | null
 }
 
-export type PullRequest = {
+/** Which branches a pull request is about, by their exact names; empty when GitHub didn't tell. */
+export type Branch = {
   number: number
+  ref: string
+  base: string
+  /** Whether `ref` is another repo's branch; null when GitHub didn't tell. */
+  isFork: boolean | null
+}
+
+export type PullRequest = Branch & {
   title: string
   /** One line of plain text; empty when there is none. */
   description: string
   url: string
   author: string
   labels: Label[]
+  /** `ref`, fit to be shown. */
   branch: string
   head: string
   createdAt: string
@@ -58,7 +70,20 @@ export type Listing = {
   fetchedAt: number
 }
 
-export type Ask = { kind: 'merge' | 'close'; number: number; head: string; at: number }
+export type Ask = {
+  kind: 'merge' | 'close'
+  number: number
+  head: string
+  at: number
+  /** Whether the question said that the panel deletes the branch after the merge. */
+  isBranchToGo: boolean
+}
+
+/** What the person chose in the settings view, kept across sessions. */
+export type Settings = {
+  /** What the panel does with a pull request's branch on GitHub once it's merged. */
+  afterMerge: 'keep' | 'delete'
+}
 
 export type Notice = { tone: Tone; text: string }
 
@@ -88,6 +113,8 @@ export type Search = { repo: string; prs: Narrowing; issues: Narrowing }
 export type Order = 'newest' | 'oldest' | 'az' | 'za' | 'label' | 'status'
 
 export type View = {
+  page: 'lists' | 'settings'
+  settings: Settings
   tab: 'prs' | 'issues'
   /** A folder named with /git-panel <folder>; null follows the session. */
   folder: string | null
