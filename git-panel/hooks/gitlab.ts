@@ -27,16 +27,20 @@ export function placeOf(url: string): Place | null {
   return HOST.test(host) && PROJECT.test(project) ? { host, project } : null
 }
 
-/** Of `git remote -v`: where the checkout can belong, `origin` first. */
-export function placesOf(text: string): Place[] {
+/**
+ * Of `git remote -v`: where the checkout belongs, which is where `origin` points, or its first remote without one.
+ * `isMixed` when another remote is on a host that may be a GitHub: gh then has the first say.
+ */
+export function homeOf(text: string): { place: Place; isMixed: boolean } | null {
   const remotes = text.split('\n').flatMap(line => {
     const [, name, url = ''] = /^(\S+)\t(\S+) \(fetch\)/.exec(line) ?? []
-    const place = placeOf(url)
 
-    return place ? [{ name, place }] : []
+    return name ? [{ name, place: placeOf(url) }] : []
   })
+  const place = (remotes.find(({ name }) => name === 'origin') ?? remotes[0])?.place
+  if (!place) return null
 
-  return remotes.sort((a, b) => Number(b.name === 'origin') - Number(a.name === 'origin')).map(({ place }) => place)
+  return { place, isMixed: remotes.some(one => one.place && one.place.host !== place.host && !isNamedGitLab(one.place)) }
 }
 
 export const isNamedGitLab = ({ host }: Place) => host.includes('gitlab')

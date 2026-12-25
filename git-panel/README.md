@@ -209,7 +209,7 @@ For a repo on gitlab.com or on a GitLab of your own, the panel lists its open me
 
 ### Which GitLab
 
-A repo with any remote on github.com is GitHub's, and `glab` isn't run for it. Otherwise the panel goes by the host in the address of `origin`, then of the other remotes, and takes the first that `glab` is signed in to. The rest is left to `gh`, as for GitHub Enterprise.
+A repo with any remote on github.com is GitHub's, and `glab` isn't run for it. Otherwise the panel goes by the address of `origin`, or of the first remote when there is no `origin`. It's GitLab's if `glab` is signed in to that host. The rest is left to `gh`, as for GitHub Enterprise. When another remote may be on a GitHub too, `gh` is asked first, and what it can list stays GitHub's.
 
 The panel sends nothing to a host that `glab` has no sign-in for. It reads that from `glab`'s own settings, without a request, again before each call. When `glab` is missing or has no sign-in, a host with `gitlab` in its name gets a message that says so. For any other host the panel can't know that it's a GitLab until you sign in to it with `glab auth login --hostname <host>`.
 

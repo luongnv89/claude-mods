@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 import { STATES as GITHUB_STATES, deleteBranchArgs, excerpt, fitLabels, hasGitHubRemote, keptBecause } from '../hooks/github'
-import { GITLAB_STATES, forgeOf, glabEnv, glabReason, parseMrs, placeOf, placesOf } from '../hooks/gitlab'
+import { GITLAB_STATES, forgeOf, glabEnv, glabReason, homeOf, parseMrs, placeOf } from '../hooks/gitlab'
 import { appliedOf, backgroundArgs, desktopRequest, isSameModel, parseRunning } from '../hooks/launch'
 import { ALL, RANKS, passes, visibleRows } from '../hooks/rows'
 import { isModel, labelProblem, parseSettings, profileProblem, promptProblem } from '../hooks/settings'
@@ -3091,7 +3091,7 @@ test('on GitLab, what works with GitHub only is away, and the panel says why', a
   for (const key of ['resolve-7', 'autopilot', 'status-issues']) expect([key, await ui.find({ key })]).toEqual([key, undefined])
   expect(await ui.find({ type: 'Text', text: /^Resolve and Auto-pilot aren't offered on GitLab.*Nor is the PR filter/ })).toBeDefined()
   await ui.press({ key: 'settings' })
-  expect(await ui.find({ type: 'Text', text: /The panel leaves the branch on GitLab/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'The panel leaves the branch on GitLab. A merge request that is set to delete its branch still does.' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /The repo shown is on GitLab, where Review, Resolve and Auto-pilot aren't offered/ })).toBeDefined()
   await ui.unmount()
 })
@@ -3114,6 +3114,34 @@ test("a checkout with a remote on github.com stays GitHub's, whatever its origin
   expect(w.glabs).toEqual([])
   await ui.unmount()
 })
+
+for (const origin of ['git@github-work:acme/app.git', 'https://github.acme.com/acme/app.git']) {
+  for (const [name, glab] of [['without glab', undefined], ['with glab signed in to the mirror', { signedIn: ['gitlab.com'] }]] as const) {
+    test(`${name}, ${origin} stays GitHub's beside a mirror on GitLab`, async ($, on) => {
+      const w = world(on, { remotes: () => remote(origin) + remote('git@gitlab.com:acme/app.git', 'mirror'), glab: glab as World['glab'] })
+      const ui = await open($, w)
+      expect(await ui.find({ type: 'Text', text: /#12 PR 12/ })).toBeDefined()
+      expect(labCalls(w)).toEqual([])
+      await ui.unmount()
+    })
+  }
+}
+
+for (const [name, gh, isLab] of [
+  ['gh can list it', undefined, false],
+  ['gh fails for another reason', { exitCode: 1, stderr: 'HTTP 503' }, false],
+  ['gh knows none of its hosts', { exitCode: 1, stderr: 'none of the git remotes point to a known GitHub host' }, true],
+] as const) {
+  test(`an origin on GitLab beside a remote that may be on a GitHub is ${isLab ? "GitLab's" : 'left to gh'} when ${name}`, async ($, on) => {
+    const w = world(on, {
+      ...ON_LAB, gh: () => gh, remotes: () => remote('git@git.acme.test:acme/tools/app.git') + remote('git@github.acme.com:acme/app', 'mirror'),
+    })
+    const ui = await open($, w)
+    expect(!!(await ui.find({ type: 'Text', text: /!12 MR 12/ }))).toBe(isLab)
+    expect(labCalls(w).length > 0).toBe(isLab)
+    await ui.unmount()
+  })
+}
 
 const NOT_KNOWN = 'none of the git remotes configured for this repository point to a known GitHub host.'
 for (const [name, glab, url, says] of [
@@ -3267,7 +3295,19 @@ test('where a remote points is read from any form of address', () => {
     ['/work/acme/app', null], ['../app', null], ['C:\\work\\app', null], ['file:///work/acme/app', null],
     ['git@-oProxy:acme/app', null], ['git@gitlab.com:app', null], ['git@gitlab.com:acme/a b', null], ['git@gitlab.com:acme/app?x=1', null],
   ] as const) expect([url, placeOf(url)]).toEqual([url, place])
-  expect(placesOf(remote('git@b.test:x/y', 'fork') + remote('git@a.test:x/y')).map(place => place.host)).toEqual(['a.test', 'b.test'])
+})
+
+test('a checkout belongs where its origin points, and gh is asked first when another remote may be on a GitHub', () => {
+  const home = (...remotes: [string, string][]) => {
+    const found = homeOf(remotes.map(([url, name]) => remote(url, name)).join(''))
+
+    return found && [found.place.host, found.isMixed]
+  }
+  expect(home(['git@b.test:x/y', 'fork'], ['git@a.test:x/y', 'origin'])).toEqual(['a.test', true])
+  expect(home(['git@a.test:x/y', 'origin'], ['git@a.test:me/y', 'fork'], ['git@gitlab.com:x/y', 'mirror'])).toEqual(['a.test', false])
+  expect(home(['git@b.test:x/y', 'fork'])).toEqual(['b.test', false])
+  expect(home(['/work/bare', 'origin'], ['git@gitlab.com:x/y', 'mirror'])).toBeNull()
+  expect(home()).toBeNull()
 })
 
 test("a branch's name can't leave its place in an address of GitLab's, or be filled in by glab", () => {

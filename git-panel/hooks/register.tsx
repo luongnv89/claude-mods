@@ -15,7 +15,7 @@ import {
 import type { Sent } from './github'
 import {
   ANY_SIGN_IN_ARGS, GITLAB_STATES,
-  forgeOf, gitLabIssueArgs, glabEnv, glabReason, inWordsOf, isNamedGitLab, mrArgs, parseGitLabIssues, parseMrs, parseProject, placesOf,
+  forgeOf, gitLabIssueArgs, glabEnv, glabReason, homeOf, inWordsOf, isNamedGitLab, mrArgs, parseGitLabIssues, parseMrs, parseProject,
   projectArgs, signInArgs, signInFirst,
 } from './gitlab'
 import type { Place } from './gitlab'
@@ -95,11 +95,15 @@ const AFTER_MERGE: { value: Settings['afterMerge']; label: string; means: string
   },
 ]
 const GITLAB_STATUSES = { label: 'Status', options: [ANY, ...GITLAB_STATES.map(value => ({ value }))] }
-/** Why some of the panel isn't there for a repo on GitLab. */
-const GITLAB_LACKS = {
+const NO_GH = 'GitHub CLI (gh) not found. Install it from https://cli.github.com'
+/** In what gh says when no remote is on a host that it knows. */
+const NO_GITHUB = 'known GitHub host'
+/** Why some of the panel isn't there for a repo on GitLab, and what differs. */
+const ON_GITLAB = {
   prs: "Review isn't offered on GitLab: its skill works with GitHub only.",
   issues: "Resolve and Auto-pilot aren't offered on GitLab: their skills work with GitHub only. "
     + "Nor is the PR filter: GitLab's list doesn't say which merge requests close an issue.",
+  keep: 'The panel leaves the branch on GitLab. A merge request that is set to delete its branch still does.',
   settings: "The repo shown is on GitLab, where Review, Resolve and Auto-pilot aren't offered: their skills work with GitHub only.",
 }
 const PROFILED: Profiled[] = ['review', 'resolve']
@@ -256,7 +260,7 @@ async function findGh($: $): Promise<string> {
     const found = await $.process.run([path, '--version']).then(ran => ran.exitCode === 0, () => false)
     if (found) return (ghPath = path)
   }
-  throw new Error('GitHub CLI (gh) not found. Install it from https://cli.github.com')
+  throw new Error(NO_GH)
 }
 
 async function gh($: $, args: readonly string[], cwd: string): Promise<Ran> {
@@ -324,23 +328,28 @@ async function rootOf($: $, folder: string): Promise<string | null> {
 }
 
 /**
- * The GitLab project a checkout belongs to: that of its first remote, `origin` before the others, on a host that
- * glab is signed in to. Null when it's for gh to tell, as it is whenever a remote is on github.com: glab isn't run
- * then. Throws what is missing when a host can only be a GitLab.
+ * Whether a checkout's place is a GitLab: one that glab is signed in to. Throws what is missing when its host can
+ * only be a GitLab. Otherwise no, and it's for gh to tell what it is.
  */
-async function findPlace($: $, places: Place[], root: string): Promise<Place | null> {
-  const named = places.find(isNamedGitLab)
+async function isOnGitLab($: $, place: Place, root: string): Promise<boolean> {
   try {
-    await findGlab($, glabEnv(''))
+    await findGlab($, glabEnv(place.host))
   } catch (error) {
-    if (named) throw error
+    if (isNamedGitLab(place)) throw error
 
-    return null
+    return false
   }
-  for (const place of places) if (await isSignedIn($, place.host, root)) return place
-  if (named) throw new Error(signInFirst(named.host))
+  if (await isSignedIn($, place.host, root)) return true
+  if (isNamedGitLab(place)) throw new Error(signInFirst(place.host))
 
-  return null
+  return false
+}
+
+/** Whether gh has no part in a checkout: none of its remotes is on a GitHub that gh knows, or there is no gh. */
+async function isNoGitHub($: $, root: string): Promise<boolean> {
+  const ran = await gh($, REPO_ARGS, root)
+
+  return !ran.ok && (ran.reason.includes(NO_GITHUB) || ran.reason === NO_GH)
 }
 
 async function fetchGitLab($: $, place: Place, base: Listing): Promise<Listing> {
@@ -372,11 +381,11 @@ async function fetchListing($: $, folder: string | null): Promise<Listing> {
 
   const remotes = await $.process.run(['git', 'remote', '-v'], { cwd: root }).catch(() => null)
   const text = remotes?.exitCode === 0 ? remotes.stdout : ''
-  const places = hasGitHubRemote(text) ? [] : placesOf(text)
-  if (places.length) {
+  // Glab isn't run for a repo that gh can list.
+  const home = hasGitHubRemote(text) ? null : homeOf(text)
+  if (home && (!home.isMixed || (await isNoGitHub($, root)))) {
     try {
-      const place = await findPlace($, places, root)
-      if (place) return await fetchGitLab($, place, base)
+      if (await isOnGitLab($, home.place, root)) return await fetchGitLab($, home.place, base)
     } catch (error) {
       return { ...base, error: reasonOf(error) }
     }
@@ -387,8 +396,8 @@ async function fetchListing($: $, folder: string | null): Promise<Listing> {
   ])
   if (!repo.ok) {
     // Nothing tells a GitLab from another host by its name alone.
-    const hint = places[0] && repo.reason.includes('known GitHub host')
-      ? ` If ${places[0].host} is a GitLab, sign in to it: glab auth login --hostname ${places[0].host}` : ''
+    const hint = home && repo.reason.includes(NO_GITHUB)
+      ? ` If ${home.place.host} is a GitLab, sign in to it: glab auth login --hostname ${home.place.host}` : ''
 
     return { ...base, error: `${repo.reason}${hint}` }
   }
@@ -1558,13 +1567,13 @@ export const register: Register = on => {
                       onPress={() => choose($, { afterMerge: value })}
                     />
                   </Box>
-                  <Text dimColor>{inWordsOf(list?.repo, means)}</Text>
+                  <Text dimColor>{list?.repo?.gitlab && value === 'keep' ? ON_GITLAB.keep : inWordsOf(list?.repo, means)}</Text>
                 </Box>
               )
             })}
           </Box>
         </Box>
-        {list?.repo?.gitlab && <Text dimColor>{GITLAB_LACKS.settings}</Text>}
+        {list?.repo?.gitlab && <Text dimColor>{ON_GITLAB.settings}</Text>}
         {profileSettings()}
         {KINDS.map(buttonSettings)}
       </Box>
@@ -1635,7 +1644,7 @@ export const register: Register = on => {
           </Box>
         )}
 
-        {shown?.repo?.gitlab && <Text dimColor>{GITLAB_LACKS[now.tab]}</Text>}
+        {shown?.repo?.gitlab && <Text dimColor>{ON_GITLAB[now.tab]}</Text>}
 
         {!isInSettings && notice}
         {shown?.repo && rowsError && <Text color="error">{rowsError}</Text>}
