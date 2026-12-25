@@ -42,12 +42,13 @@ const merged = (number: number, more = {}) =>
   JSON.stringify({ state: 'MERGED', headRefName: `b${number}`, baseRefName: 'main', isCrossRepository: false, ...more })
 
 type Answer = { text: string; isError?: true } | { deny: string }
+type Ran = { exitCode?: number; stdout?: string; stderr?: string }
 type World = {
   /** Where the chat's shell is, and its project; the same folder unless told apart. */
   cwd?: string
   root?: string
   commands?: string[]
-  gh?: (args: string[]) => { exitCode?: number; stdout?: string; stderr?: string } | undefined
+  gh?: (args: string[]) => Ran | undefined | Promise<Ran>
   hasGhOnPath?: boolean
   /** What the desktop app's start tool answers; left out, there is no such tool. */
   desktop?: Answer | ((name: unknown, call: Record<string, unknown>) => Answer | Promise<Answer>)
@@ -138,7 +139,7 @@ function world(on: On, w: World = {}) {
 
     return { text: e.text }
   })
-  on('process.run', (_, e) => {
+  on('process.run', async (_, e) => {
     const argv = [...e.argv]
     const answer = (stdout: string, exitCode = 0, stderr = '') => ({
       value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
@@ -169,7 +170,7 @@ function world(on: On, w: World = {}) {
     if (argv[0] === 'gh' && w.hasGhOnPath === false) return { deny: 'ENOENT' }
     if (argv[1] === '--version') return answer('gh version 2')
     ran.push(argv)
-    const own = w.gh?.(argv.slice(1))
+    const own = await w.gh?.(argv.slice(1))
     if (own) return answer(own.stdout ?? '', own.exitCode ?? 0, own.stderr ?? '')
     const verb = `${argv[1]} ${argv[2]}`
     if (verb === 'repo view') return answer(JSON.stringify(REPO))
@@ -1210,7 +1211,7 @@ const TITLES = ['Keep the sidebar open', 'Open links in a new tab', 'Fix the Sid
 const titled = (titles: () => string[] = () => TITLES) => (args: string[]) => args[1] !== 'list' ? undefined : {
   stdout: JSON.stringify(titles().map((title, i) => args[0] === 'pr' ? pr(i + 1, { title: `${title} PR` }) : { ...issue(i + 1), title })),
 }
-type Ui = Pick<Awaited<ReturnType<typeof open>>, 'find' | 'findAll' | 'input'>
+type Ui = Pick<Awaited<ReturnType<typeof open>>, 'find' | 'findAll' | 'input' | 'press'>
 const typeIn = (ui: Ui, tab: 'prs' | 'issues', text: string) => ui.input({ key: `search-${tab}`, text, kind: 'change' })
 const rowsOf = async (ui: Ui) =>
   (await ui.findAll({ type: 'Link', text: /^#/ })).map(one => Number(/^#(\d+)/.exec(one.text)?.[1]))
@@ -1697,7 +1698,6 @@ test('a full list says that no more than it holds is filtered', async ($, on) =>
 const DELETING = { settings: { afterMerge: 'delete' } }
 const TIP = ['--hostname', 'github.com', 'repos/acme/app/git/ref/heads/b12', '--jq', '.object.sha']
 const DELETE = ['-X', 'DELETE', '--hostname', 'github.com', 'repos/acme/app/git/refs/heads/b12']
-type Ui = Awaited<ReturnType<typeof open>>
 const confirmMerge = async (ui: Ui, w: ReturnType<typeof world>, number = 12) => {
   await ui.press({ key: `merge-${number}` })
   await w.clock.advance(1000)
@@ -1807,7 +1807,10 @@ test("the settings open without a repo too, and /git-panel <folder> goes back to
   await ui.press({ key: 'settings' })
   expect(await ui.find({ key: 'after-merge-keep' })).toBeDefined()
   expect(await says(ui, 'Not a git repository.')).toBeUndefined()
-  await $.command.run({ command: 'git-panel', args: '/work/app' })
+  await $.command.run({
+    command: 'git-panel', args: '/work/app',
+    origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 },
+  })
   await w.clock.settle()
   expect(await ui.find({ key: 'after-merge-keep' })).toBeUndefined()
   expect(await ui.find({ key: 'merge-12' })).toBeDefined()
@@ -1907,6 +1910,22 @@ for (const [how, tip, del, text, color] of [
     await ui.unmount()
   })
 }
+
+test('while the branch is being deleted, the panel says that the merge is done', async ($, on) => {
+  let answer = (_: Ran) => {}
+  const slow = new Promise<Ran>(resolve => { answer = resolve })
+  const w = world(on, { store: DELETING, gh: args => (args.includes('DELETE') ? slow : undefined) })
+  const ui = await open($, w)
+  await ui.press({ key: 'merge-12' })
+  await w.clock.advance(1000)
+  const pressed = ui.press({ key: 'confirm-merge-12' })
+  await w.clock.settle()
+  expect(await says(ui, 'Merged #12. Deleting its branch…')).toBeDefined()
+  answer({})
+  await pressed
+  expect(await says(ui, 'Merged #12 and deleted its branch.')).toBeDefined()
+  await ui.unmount()
+})
 
 test('a repo that deletes merged branches itself is left to do so', async ($, on) => {
   const w = world(on, {

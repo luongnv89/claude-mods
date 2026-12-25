@@ -313,6 +313,8 @@ async function deleteBranch($: $, { root, prs }: Listing, repo: Repo, merged: Br
   // As GitHub says after the merge: the list may be older than a change of its base.
   const why = keptBecause(repo, prs, merged)
   if (why) return kept(why)
+  // Its row is gone already, and no other merge can start before this ends.
+  await patch($, { notice: { tone: 'wait', text: `${done}. Deleting its branch…` } })
   const tip = await gh($, tipArgs(repo, merged.ref), root)
   if (!tip.ok) return tip.reason.includes('HTTP 404') ? gone : failed(tip.reason)
   // Something pushed since the merge would be lost with it.
