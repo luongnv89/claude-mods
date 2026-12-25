@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Ask, Branch, Issue, Listing, Narrowing, Notice, Opened, Order, PullRequest, Repo, Row, Service, Settings, View } from '../types'
+import type { Ask, Branch, ButtonField, Draft, Issue, Listing, Narrowing, Notice, Opened, Order, PullRequest, Repo, Row, Service, Settings, View, Work } from '../types'
 import {
   CLOSES_ARGS, ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS, STATES,
   age, closeArgs, deleteBranchArgs, firstLine, fitLabels, hasGitHubRemote, isGitHubUrl, keptBecause, mergeArgs,
@@ -14,7 +14,7 @@ import {
 } from './launch'
 import type { Job } from './launch'
 import { ALL, closersOf, isOpened, isOrder, passes, searchAfter, searchOf, sortLabels, visibleRows } from './rows'
-import { DEFAULTS, parseSettings, withChange } from './settings'
+import { DEFAULTS, KINDS, parseSettings, promptProblem, readField, withChange } from './settings'
 
 const PANE = 'git-panel'
 const TITLE = 'Git Panel'
@@ -78,13 +78,13 @@ const AFTER_MERGE: { value: Settings['afterMerge']; label: string; means: string
 const inWords = new Intl.ListFormat('en')
 
 const EMPTY_VIEW: View = {
-  page: 'lists', settings: DEFAULTS,
+  page: 'lists', settings: DEFAULTS, drafts: {},
   tab: 'prs', folder: null, isLoading: false, ask: null, busy: null,
   starting: [], results: {}, occupied: [], notice: null, autopilot: null, search: null,
   order: { prs: 'newest', issues: 'newest' }, isOnGitHub: false, service: null,
 }
 const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-6' })
-const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-9' })
+const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-10' })
 
 type $ = EngineInterface
 type Ran = { ok: boolean; stdout: string; reason: string }
@@ -114,13 +114,43 @@ async function loadSettings($: $): Promise<Settings> {
 }
 
 /** A choice that can't be kept is not taken: the next merge would go by the one in the store. */
-async function changeSettings($: $, change: Partial<Settings>) {
+async function changeSettings($: $, change: Partial<Settings>): Promise<boolean> {
   try {
     await $.store.set(SETTINGS, withChange(await $.store.get(SETTINGS), change))
   } catch (error) {
-    return void (await patch($, { notice: { tone: 'bad', text: `Couldn't save the setting: ${reasonOf(error)}` } }))
+    await patch($, { notice: { tone: 'bad', text: `Couldn't save the setting: ${reasonOf(error)}` } })
+
+    return false
   }
   await update($, view, now => ({ ...now, settings: { ...now.settings, ...change }, notice: null }))
+
+  return true
+}
+
+const setDraft = ($: $, field: ButtonField, draft: Draft | undefined) =>
+  update($, view, now => {
+    const { [field]: _, ...others } = now.drafts
+
+    return { ...now, drafts: draft ? { ...others, [field]: draft } : others }
+  })
+
+/** Saves what a field of the settings holds, or says there why it can't be used. */
+async function saveField($: $, field: ButtonField, typed: string) {
+  const { text, why } = readField(field, typed)
+  const isSaved = !why && (await changeSettings($, { [field]: text }))
+  await setDraft($, field, isSaved ? undefined : { text: typed, why })
+}
+
+/** The person's own prompt for a button; empty for the skill's. Throws when it can't be told or used: the skill is not what they chose. */
+async function ownPrompt($: $, kind: Work): Promise<string> {
+  const kept = await $.store.get(SETTINGS).catch(error => {
+    throw new Error(`couldn't read the settings: ${reasonOf(error)}`)
+  })
+  const prompt = parseSettings(kept)[`${kind}Prompt`]
+  const why = prompt && promptProblem(kind, prompt)
+  if (why) throw new Error(`the prompt in the settings can't be used. ${why}`)
+
+  return prompt
 }
 
 async function openSettings($: $) {
@@ -466,8 +496,17 @@ async function launch($: $, key: string, job: Job, isInPlace: boolean, isOwn: bo
 const keyOf = (repo: Repo, kind: Job['kind'], number?: number) =>
   `${repo.url} ${kind === 'autopilot' ? kind : `${kind}-${number}`}`
 
+/** The skill's command, as this machine spells it. */
+async function commandOf($: $, skill: string): Promise<string> {
+  const commands = await $.command.list()
+  const command = commands.find(one => one.name === skill) ?? commands.find(one => one.name.endsWith(`:${skill}`))
+  if (!command) throw new Error(`the ${skill} skill isn't installed. Get the IDD skills at ${IDD_URL}`)
+
+  return command.name
+}
+
 /**
- * Runs the IDD skill in a new session, and sends this chat no prompt. The desktop
+ * Runs the IDD skill, or the person's own prompt, in a new session, and sends this chat no prompt. The desktop
  * app may itself tell this chat when that session ends: its tool can't turn that off.
  */
 async function start($: $, kind: Job['kind'], numbers: number[], from: Repo) {
@@ -495,9 +534,8 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo) {
   let claimed: string | null = null
   let result: Notice
   try {
-    const commands = await $.command.list()
-    const command = commands.find(one => one.name === skill) ?? commands.find(one => one.name.endsWith(`:${skill}`))
-    if (!command) throw new Error(`the ${skill} skill isn't installed. Get the IDD skills at ${IDD_URL}`)
+    const template = await ownPrompt($, kind)
+    const way = template ? { template } : { command: await commandOf($, skill) }
 
     // A shell `cd` moves the chat's cwd, but not its project, where the app starts a session.
     const [project, shell] = await Promise.all([
@@ -506,7 +544,7 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo) {
     ])
     const isOwn = root === project
     if (await claimFolder($, root, isOwn || root === shell)) claimed = root
-    const job = { kind, numbers, command: command.name, repo, root }
+    const job: Job = { ...way, kind, numbers, repo, root }
     const { isStarted, how } = await launch($, key, job, claimed !== null, isOwn)
     if (isStarted) claimed = null
     result = isStarted
@@ -564,6 +602,7 @@ export const register: Register = on => {
       argumentHint: '[folder, or . for this session\'s]',
       immediate: true,
     })
+    await loadSettings($)
     // What was running under an earlier copy of this module is gone with it.
     await patch($, {
       tab: await lastTab($), page: 'lists', isLoading: false, ask: null, busy: null, starting: [], results: {}, notice: null,
@@ -673,7 +712,7 @@ export const register: Register = on => {
       return (
         <Button
           key={`${kind}-${number}`}
-          label={WORK[kind].verb}
+          label={now.settings[`${kind}Label`] || WORK[kind].verb}
           variant={isPrimary ? 'primary' : 'secondary'}
           onPress={() => start($, kind, [number], repo)}
         />
@@ -779,7 +818,7 @@ export const register: Register = on => {
 
         return (
           <Box flexDirection="column">
-            <Box><Button key="autopilot" label="Auto-pilot" hotkey="p" onPress={() => enterAutopilot($, repo)} /></Box>
+            <Box><Button key="autopilot" label={now.settings.autopilotLabel || WORK.autopilot.verb} hotkey="p" onPress={() => enterAutopilot($, repo)} /></Box>
             {said}
           </Box>
         )
@@ -805,7 +844,11 @@ export const register: Register = on => {
               )}
             </Box>
           </Box>
-          <Text dimColor>One new session resolves and reviews them all, and can merge without asking.</Text>
+          <Text dimColor>
+            {now.settings.autopilotPrompt
+              ? 'One new session gets your own prompt with all their numbers.'
+              : 'One new session resolves and reviews them all, and can merge without asking.'}
+          </Text>
           {said}
         </Box>
       )
@@ -946,28 +989,110 @@ export const register: Register = on => {
       )
     }
 
-    const settingsPage = () => (
-      <Box flexDirection="column">
-        <Text weight="medium">After a merge</Text>
-        <Box flexDirection="column" gap="sm">
-          {AFTER_MERGE.map(({ value, label, means }) => {
-            const isChosen = now.settings.afterMerge === value
+    /** A text of the person's own: Enter or Save keeps it, and without one the panel's own stands. */
+    const ownText = (field: ButtonField, label: string, placeholder: string, rows: number) => {
+      const saved = now.settings[field]
+      const draft = now.drafts[field]
+      const text = draft?.text ?? saved
+      const why = draft ? draft.why : readField(field, saved).why
+      // The buttons go with what they act on; the keyboard, if it was on one, goes to the field.
+      const toField = () => void $.ui.focus({ requestId: PANE, key: field }).catch(() => undefined)
 
-            return (
-              <Box key={value} flexDirection="column">
-                <Box>
-                  <Button
-                    key={`after-merge-${value}`}
-                    label={`${isChosen ? '●' : '○'} ${label}`}
-                    variant={isChosen ? 'primary' : 'secondary'}
-                    onPress={() => changeSettings($, { afterMerge: value })}
-                  />
-                </Box>
-                <Text dimColor>{means}</Text>
+      return (
+        <Box flexDirection="column">
+          <Input
+            key={field}
+            label={label}
+            placeholder={placeholder}
+            value={text}
+            rows={rows}
+            submitLabel="save"
+            onInput={typed => setDraft($, field, typed === saved ? undefined : { text: typed, why: null })}
+            onSubmit={typed => saveField($, field, typed)}
+          />
+          {why && <Text color="error">{why}</Text>}
+          {draft ? (
+            <Box justifyContent="space-between" alignItems="center" gap="sm">
+              <Text dimColor>Not saved</Text>
+              <Box gap="sm">
+                <Button
+                  key={`cancel-${field}`}
+                  label="Cancel"
+                  onPress={() => {
+                    toField()
+
+                    return setDraft($, field, undefined)
+                  }}
+                />
+                <Button
+                  key={`save-${field}`}
+                  label="Save"
+                  variant="primary"
+                  onPress={() => {
+                    toField()
+
+                    return saveField($, field, text)
+                  }}
+                />
               </Box>
-            )
-          })}
+            </Box>
+          ) : saved !== '' && (
+            <Box justifyContent="flex-end">
+              <Button
+                key={`clear-${field}`}
+                label="Use the default"
+                onPress={() => {
+                  toField()
+
+                  return saveField($, field, '')
+                }}
+              />
+            </Box>
+          )}
         </Box>
+      )
+    }
+
+    const buttonSettings = (kind: Work) => {
+      const { skill, verb, what, slot } = WORK[kind]
+
+      return (
+        <Box key={kind} flexDirection="column">
+          <Text weight="medium">{verb} button</Text>
+          {ownText(`${kind}Label`, 'Label', verb, 1)}
+          {ownText(`${kind}Prompt`, 'Prompt', `the ${skill} skill's`, 3)}
+          <Text dimColor>
+            In a prompt, {slot} stands for {kind === 'autopilot' ? `the numbers of the checked ${what}, as in 12,15` : `the ${what}'s number`}.
+          </Text>
+        </Box>
+      )
+    }
+
+    const settingsPage = () => (
+      <Box flexDirection="column" gap="md">
+        <Box flexDirection="column">
+          <Text weight="medium">After a merge</Text>
+          <Box flexDirection="column" gap="sm">
+            {AFTER_MERGE.map(({ value, label, means }) => {
+              const isChosen = now.settings.afterMerge === value
+
+              return (
+                <Box key={value} flexDirection="column">
+                  <Box>
+                    <Button
+                      key={`after-merge-${value}`}
+                      label={`${isChosen ? '●' : '○'} ${label}`}
+                      variant={isChosen ? 'primary' : 'secondary'}
+                      onPress={() => changeSettings($, { afterMerge: value })}
+                    />
+                  </Box>
+                  <Text dimColor>{means}</Text>
+                </Box>
+              )
+            })}
+          </Box>
+        </Box>
+        {KINDS.map(buttonSettings)}
       </Box>
     )
 

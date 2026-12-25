@@ -1,18 +1,24 @@
 // Pure half of starting a skill in a session of its own: what is asked, and how.
-import type { Autopilot, Listing, Repo } from '../types'
+import type { Autopilot, Listing, Repo, Work } from '../types'
 
+/** `slot` is where a prompt of the person's own takes the number, or the numbers. */
 export const WORK = {
-  review: { skill: 'issue-pr-review', what: 'pull request', verb: 'Review' },
-  resolve: { skill: 'issue-resolver', what: 'issue', verb: 'Resolve' },
-  autopilot: { skill: 'auto-pilot', what: 'issues', verb: 'Auto-pilot' },
-} as const
+  review: { skill: 'issue-pr-review', what: 'pull request', verb: 'Review', slot: '{number}' },
+  resolve: { skill: 'issue-resolver', what: 'issue', verb: 'Resolve', slot: '{number}' },
+  autopilot: { skill: 'auto-pilot', what: 'issues', verb: 'Auto-pilot', slot: '{numbers}' },
+} as const satisfies Record<Work, object>
 
-export type Job = {
-  kind: keyof typeof WORK
+/** What the session is told to go by. */
+type Way =
+  /** The skill as this machine spells it, such as `idd:issue-resolver`. */
+  | { command: string }
+  /** The person's own prompt, before the numbers are put in. */
+  | { template: string }
+
+export type Job = Way & {
+  kind: Work
   /** One, or for auto-pilot every issue it is to work on, in order. */
   numbers: number[]
-  /** The skill as this machine spells it, such as `idd:issue-resolver`. */
-  command: string
   repo: Repo
   root: string
 }
@@ -32,11 +38,18 @@ function nameOf({ kind, numbers }: Job): string {
 export const refsOf = (numbers: number[]) =>
   numbers.length <= 4 ? numbers.map(number => `#${number}`).join(', ') : `${numbers.length} issues`
 
-/** Only the numbers and the repo: never a title or a body, which are anyone's text. */
-const promptOf = ({ kind, numbers, command, repo }: Job) =>
-  kind === 'autopilot'
-    ? `Use the ${command} skill with --issues ${numbers.join(',')} on ${repo.name}: those issues and no others.`
-    : `Use the ${command} skill on ${WORK[kind].what} #${numbers[0]} of ${repo.name}.`
+/**
+ * Only the numbers and the repo: never a title or a body, which are anyone's text.
+ * The person's own prompt gets the numbers alone.
+ */
+function promptOf(job: Job): string {
+  const { kind, numbers, repo } = job
+  if ('template' in job) return job.template.replaceAll(WORK[kind].slot, () => numbers.join(','))
+
+  return kind === 'autopilot'
+    ? `Use the ${job.command} skill with --issues ${numbers.join(',')} on ${repo.name}: those issues and no others.`
+    : `Use the ${job.command} skill on ${WORK[kind].what} #${numbers[0]} of ${repo.name}.`
+}
 
 /** The checked issues that are still listed, in the list's order. */
 export const checkedIn = (list: Listing | null, autopilot: Autopilot | null): number[] =>
@@ -68,7 +81,7 @@ export const desktopRequest = (job: Job, isInPlace: boolean, cwd: string | undef
   prompt: promptOf(job),
   background:
     `The person pressed ${WORK[job.kind].verb} on ${refsOf(job.numbers)} in the Git Panel of another session. ` +
-    `This session is for ${job.kind === 'autopilot' ? 'those' : 'that one'} ${WORK[job.kind].what}: follow the skill's steps and the repo's own settings.`,
+    `This session is for ${job.kind === 'autopilot' ? 'those' : 'that one'} ${WORK[job.kind].what}: follow ${'template' in job ? 'the prompt, which is their own,' : "the skill's steps"} and the repo's own settings.`,
   ...(isInPlace && cwd === undefined ? {} : { use_worktree: !isInPlace }),
   ...(cwd === undefined ? {} : { cwd }),
 }) as const

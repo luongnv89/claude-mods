@@ -27,7 +27,7 @@ ann · fix/sidebar-reload · 2d
 It needs:
 
 - the [GitHub CLI](https://cli.github.com) (`gh`), signed in with `gh auth login`;
-- for **Review**, **Resolve** and **Auto-pilot**, the [IDD skills](https://luongnv.com/idd) `issue-pr-review`, `issue-resolver` and `auto-pilot`.
+- for **Review**, **Resolve** and **Auto-pilot**, the [IDD skills](https://luongnv.com/idd) `issue-pr-review`, `issue-resolver` and `auto-pilot`. A button that sends [your own prompt](#settings) needs no skill.
 
 ## Use
 
@@ -95,7 +95,7 @@ Each issue shows its labels, with a dot in the color they have on GitHub. `+2` m
 
 - **Merge** asks first and merges on the second press. It uses squash if the repo allows it, else a merge commit, else rebase. GitHub refuses the merge if the branch changed since the list was read. It says first whether the branch will go: the panel keeps it unless you [choose otherwise](#settings), and the repo's own GitHub setting still applies. Once GitHub accepts the merge, the panel says that it merged, that it's waiting for its checks or the merge queue, or, when its state can't be read, only that the merge was sent. Then it refreshes the list.
 - **Close** asks first too, then closes the issue without resolving it.
-- **Review** and **Resolve** each start the IDD skill in a new session, and put no prompt in the current chat. These skills can commit, push and open pull requests, and a review can merge when the repo's `.idd.yml` says so.
+- **Review** and **Resolve** each start the IDD skill in a new session, and put no prompt in the current chat. These skills can commit, push and open pull requests, and a review can merge when the repo's `.idd.yml` says so. You can give either button [your own label and prompt](#settings).
 
 Titles and descriptions are never put in the prompt, since anyone can write those: Claude is told only the numbers and the repo's name.
 
@@ -114,13 +114,30 @@ The panel never deletes a fork's branch, the default branch, the branch merged i
 
 After the merge, the panel says whether the branch was deleted, or why not. If the delete fails, the pull request is merged all the same. A setting that can't be saved isn't changed, and the panel says so.
 
+**Review button**, **Resolve button** and **Auto-pilot button** each have two fields. Press Enter or **Save** to keep what you typed, and **Use the default** to go back to the panel's own.
+
+- **Label** is what the button says on every row. It can be 20 characters wide (a Chinese character or an emoji counts as two), and each has to be one that shows. It changes nothing of what the button starts, and messages and sessions keep the usual name.
+- **Prompt** is what the new session is told, in place of the IDD skill, which then needn't be installed. It can have several lines; a new one is typed as in Claude Code's own prompt.
+
+A prompt has to say where the number goes:
+
+| Button | Write | It becomes |
+| --- | --- | --- |
+| Review | `{number}` | The pull request's number, such as `42` |
+| Resolve | `{number}` | The issue's number, such as `42` |
+| Auto-pilot | `{numbers}` | The numbers of the checked issues, such as `12,15` |
+
+Nothing else is filled in: a prompt with `{title}`, say, is refused, and so is one that starts with a dash or is longer than 4,000 characters. The panel says why under the field. The rest of the prompt is sent as you wrote it, so what the skill does by itself, such as keeping to the checked issues, is then up to your prompt.
+
+When the panel can't read the settings, or finds a prompt there that it can't use, these buttons start nothing and say why, rather than run a skill you may have replaced.
+
 ### Auto-pilot
 
 **Auto-pilot**, above the issues, hands several of them to one session:
 
 1. Press it. Each issue then has a **Check** button in place of **Close** and **Resolve**.
 2. Check the issues to work on. **Start** appears with the first one, and says how many are checked.
-3. Press **Start**. One new session runs the IDD `auto-pilot` skill on those issues and no others; the skill picks the order.
+3. Press **Start**. One new session runs the IDD `auto-pilot` skill on those issues and no others; the skill picks the order. With [your own prompt](#settings), it does what that says instead.
 
 The skill resolves and reviews them without asking. It also merges the pull requests it finds clean, unless the repo's `.idd.yml` says not to.
 
@@ -142,7 +159,7 @@ When no session can be started, the panel says why and nothing runs. In a folder
 
 ## Limits
 
-GitHub only. A mobile app that can't draw a text field in a panel shows no search, and one that can't draw a list of choices shows no sorting or filters.
+GitHub only. A mobile app that can't draw a text field in a panel shows no search and no labels or prompts to change, and one that can't draw a list of choices shows no sorting or filters.
 
 ## License
 
