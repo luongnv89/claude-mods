@@ -3,9 +3,9 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 import { deleteBranchArgs, excerpt, fitLabels, hasGitHubRemote, keptBecause } from '../hooks/github'
-import { desktopRequest } from '../hooks/launch'
+import { appliedOf, backgroundArgs, desktopRequest, parseRunning } from '../hooks/launch'
 import { ALL, passes, visibleRows } from '../hooks/rows'
-import { labelProblem, promptProblem } from '../hooks/settings'
+import { isModel, labelProblem, parseSettings, profileProblem, promptProblem } from '../hooks/settings'
 
 const PANE = {
   plugin: 'git-panel',
@@ -61,6 +61,8 @@ type World = {
   hasGhOnPath?: boolean
   /** What the desktop app's start tool answers; left out, there is no such tool. */
   desktop?: Answer | ((name: unknown, call: Record<string, unknown>) => Answer | Promise<Answer>)
+  /** What the app's tool says of a session it started; left out, there is no such tool. */
+  running?: Answer
   /** What `claude --bg` answers. */
   claude?: { exitCode?: number; stdout?: string; stderr?: string }
   isDirty?: boolean
@@ -83,6 +85,7 @@ type World = {
 }
 
 const START_TOOL = 'mcp__ccd_session__start_session'
+const SESSION_TOOL = 'mcp__ccd_session_mgmt__get_session'
 const DESKTOP = { text: 'Started session local_ab12-cd (review-12).' }
 const worktreeAsked = (e: Record<string, unknown>) => ('use_worktree' in e ? e.use_worktree : 'left to the app')
 
@@ -93,6 +96,7 @@ function world(on: On, w: World = {}) {
   const ran: string[][] = []
   const prompts: string[] = []
   const started: Record<string, unknown>[] = []
+  const asked: unknown[] = []
   const background: { argv: string[]; cwd?: string }[] = []
   const toasts: (string | undefined)[] = []
   const fetched: string[] = []
@@ -142,10 +146,16 @@ function world(on: On, w: World = {}) {
   }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('tool.list', () => ({
-    value: w.desktop ? [{ name: START_TOOL, description: '', isMcp: true }] : [],
+    value: [...(w.desktop ? [START_TOOL] : []), ...(w.running ? [SESSION_TOOL] : [])].map(name => ({ name, description: '', isMcp: true })),
   }) as never)
   on('tool.call', async (_, e) => {
     const call: Record<string, unknown> = { ...e }
+    if (call.tool === SESSION_TOOL) {
+      asked.push(call.session_id)
+      const own = w.running ?? { deny: 'no such tool' }
+
+      return ('deny' in own ? own : { result: {}, ...own }) as never
+    }
     started.push(call)
     const answer = (typeof w.desktop === 'function' ? await w.desktop(call.name, call) : w.desktop) ?? { deny: 'no such tool' }
 
@@ -213,7 +223,7 @@ function world(on: On, w: World = {}) {
   /** The calls to GitHub's API, which only a branch to delete needs. */
   const calls = () => ran.filter(argv => argv[1] === 'api').map(argv => argv.slice(2))
 
-  return { clock, prompts, started, background, toasts, ran, acts, calls, kept, fetched, focused, gits }
+  return { clock, prompts, started, asked, background, toasts, ran, acts, calls, kept, fetched, focused, gits }
 }
 
 const START = { cwd: '/work/app', surface: 'desktop', isInteractive: true } as const
@@ -2632,4 +2642,310 @@ test('auto-pilot mode says what its one session is told', async ($, on) => {
   expect(await says(ui, /can merge without asking/)).toBeUndefined()
   expect(await says(ui, /gets your own prompt with all their numbers/)).toBeDefined()
   await ui.unmount()
+})
+
+const QUICK = { id: 'q', name: 'Quick', model: 'model-a', effort: 'low' }
+const DEEP = { id: 'd', name: 'Deep', model: 'model-b', effort: 'xhigh' }
+const running = (model: string, effort: string) => ({ text: JSON.stringify({ sessionId: 'local_ab12-cd', model, effort }) })
+
+for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+  test(`a profile is added, changed, kept for the next session and deleted, on ${surface}`, async ($, on) => {
+    const w = world(on)
+    let ui = await open($, w, surface)
+    const profiles = () => (w.kept.get('settings') as { profiles?: unknown[] } | undefined)?.profiles
+    await ui.press({ key: 'settings' })
+    expect(await ui.find({ key: 'reviewProfile' })).toBeUndefined()
+    await ui.press({ key: 'add-profile' })
+    await ui.input({ key: 'profile-name', text: ' Quick ', kind: 'change' })
+    await ui.input({ key: 'profile-model', text: 'model-a', kind: 'change' })
+    await ui.select({ key: 'profile-effort', value: 'low' })
+    expect(profiles()).toBeUndefined()
+    await ui.press({ key: 'save-profile' })
+    expect(profiles()).toEqual([{ id: expect.any(String), name: 'Quick', model: 'model-a', effort: 'low' }])
+    const { id } = profiles()?.[0] as { id: string }
+    await ui.select({ key: 'resolveProfile', value: `=${id}` })
+    await ui.unmount()
+
+    ui = await open($, w, surface)
+    await ui.press({ key: 'settings' })
+    expect(await says(ui, 'model-a with low thinking')).toBeDefined()
+    expect((await ui.find({ key: 'resolveProfile' }))?.props.value).toBe(`=${id}`)
+    await ui.press({ key: `edit-profile-${id}` })
+    // Enter in a field saves the whole of it, and the button keeps its profile.
+    await ui.input({ key: 'profile-name', text: 'Fast' })
+    expect(profiles()).toEqual([{ id, name: 'Fast', model: 'model-a', effort: 'low' }])
+    expect((await ui.find({ key: 'resolveProfile' }))?.props.value).toBe(`=${id}`)
+
+    await ui.press({ key: `edit-profile-${id}` })
+    await ui.input({ key: 'profile-name', text: 'Other', kind: 'change' })
+    await ui.press({ key: 'cancel-profile' })
+    expect(await says(ui, 'Fast')).toBeDefined()
+    await ui.press({ key: `edit-profile-${id}` })
+    await ui.press({ key: 'delete-profile' })
+    expect(w.kept.get('settings')).toEqual({ profiles: [], resolveProfile: '' })
+    expect(await ui.find({ key: 'reviewProfile' })).toBeUndefined()
+    await ui.unmount()
+  })
+}
+
+test('a change to one profile leaves the others, what a newer panel keeps, and what another session added', async ($, on) => {
+  const w = world(on, { store: { settings: { profiles: [{ ...QUICK, later: 1 }], reviewProfile: 'q', other: true } } })
+  const ui = await open($, w)
+  await ui.press({ key: 'settings' })
+  await ui.press({ key: 'edit-profile-q' })
+  w.kept.set('settings', { profiles: [{ ...QUICK, later: 1 }, DEEP], reviewProfile: 'q', other: true })
+  await ui.input({ key: 'profile-model', text: 'model-c' })
+  expect(w.kept.get('settings')).toEqual({ profiles: [{ ...QUICK, model: 'model-c', later: 1 }, DEEP], reviewProfile: 'q', other: true })
+  await ui.press({ key: 'edit-profile-d' })
+  await ui.press({ key: 'delete-profile' })
+  expect(w.kept.get('settings')).toEqual({ profiles: [{ ...QUICK, model: 'model-c', later: 1 }], reviewProfile: 'q', other: true })
+  await ui.unmount()
+})
+
+test('a profile that cannot be saved stays open, with the reason', async ($, on) => {
+  const w = world(on, { store: { settings: { profiles: [QUICK] } } })
+  const ui = await open($, w)
+  await ui.press({ key: 'settings' })
+  await ui.press({ key: 'add-profile' })
+  await ui.input({ key: 'profile-model', text: '--model-x', kind: 'change' })
+  await ui.input({ key: 'profile-name', text: 'quick' })
+  expect(await says(ui, 'Another profile has that name.')).toBeDefined()
+  await ui.input({ key: 'profile-name', text: 'Odd' })
+  expect(await says(ui, /^That can't be a model's name/)).toBeDefined()
+  expect((await ui.find({ key: 'profile-model' }))?.props.value).toBe('--model-x')
+  expect(w.kept.get('settings')).toEqual({ profiles: [QUICK] })
+  await ui.unmount()
+})
+
+test("a store that can't be written keeps the profile open, and says why", async ($, on) => {
+  const ui = await open($, world(on, { store: 'locked' }))
+  await ui.press({ key: 'settings' })
+  await ui.press({ key: 'add-profile' })
+  await ui.input({ key: 'profile-model', text: 'model-a', kind: 'change' })
+  await ui.input({ key: 'profile-name', text: 'Quick' })
+  expect(await says(ui, /^Couldn't save the setting: /)).toBeDefined()
+  expect((await ui.find({ key: 'profile-model' }))?.props.value).toBe('model-a')
+  await ui.unmount()
+})
+
+test("a model's name is held to a shape, and to no list", () => {
+  for (const good of ['model-a', 'a', 'vendor/model-a:2', 'eu.vendor.model-a-20260101-v1:0', 'model-a[1m]', 'model_a@20260101', 'x'.repeat(200)]) expect(isModel(good)).toBe(true)
+  for (const bad of ['', '-m', '--effort', 'a b', 'a\nb', 'a\0', '$(id)', 'a;b', '"a"', 'x'.repeat(201)]) expect(isModel(bad)).toBe(false)
+  const all = [QUICK]
+  expect(profileProblem(DEEP, all)).toBeNull()
+  expect(profileProblem({ ...QUICK, effort: '' }, all)).toBeNull()
+  expect(profileProblem({ ...DEEP, model: '' }, all)).toBeNull()
+  expect(profileProblem({ ...DEEP, name: '' }, all)).toMatch(/needs a name/)
+  expect(profileProblem({ ...DEEP, name: 'x'.repeat(21) }, all)).toMatch(/too long/)
+  expect(profileProblem({ ...DEEP, model: '', effort: '' }, all)).toMatch(/needs a model, a thinking level or both/)
+  expect(profileProblem({ ...DEEP, effort: 'huge' }, all)).toMatch(/isn't one the panel knows/)
+  expect(profileProblem({ ...DEEP, model: 'x'.repeat(201) }, all)).toMatch(/201 characters, and 200 fit/)
+})
+
+test('kept profiles that make no sense are read as far as they go', () => {
+  expect(parseSettings({ profiles: 'x' }).profiles).toEqual([])
+  expect(parseSettings({ profiles: [null, 5, {}, { id: 'a' }, { id: 'a', name: 'Twice' }, { id: 'b', name: 'x\u202e', model: 5 }] }).profiles).toEqual([
+    { id: 'a', name: 'Unnamed', model: '', effort: '' }, { id: 'b', name: 'Unnamed', model: '', effort: '' },
+  ])
+})
+
+const ONE = { profiles: [QUICK], reviewProfile: 'q', resolveProfile: 'q' }
+const pressBoth = async (ui: Ui) => {
+  await ui.press({ key: 'review-12' })
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'resolve-7' })
+}
+
+test('on the desktop, a session starts with the profile, and the panel says what the app gave it', async ($, on) => {
+  const w = world(on, { store: { settings: ONE }, desktop: DESKTOP, running: running('vendor-model-a-2', 'low') })
+  const ui = await open($, w)
+  await pressBoth(ui)
+  expect(w.started.map(({ model, effort }) => [model, effort])).toEqual([['model-a', 'low'], ['model-a', 'low']])
+  expect(w.asked).toEqual(['local_ab12-cd', 'local_ab12-cd'])
+  const said = await ui.find({ type: 'Text', text: /in the sidebar\. Profile "Quick": vendor-model-a-2 with low thinking\.$/ })
+  expect(said?.props.color).toBe('success')
+  await ui.unmount()
+})
+
+for (const [what, answer, text] of [
+  ['another model', running('model-c', 'low'), /wasn't applied as it is: it asks for model-a with low thinking, and the app says the session has model-c with low thinking\.$/],
+  ['another thinking level', running('model-a', 'medium'), /it asks for model-a with low thinking, and the app says the session has model-a with medium thinking\.$/],
+  ['no thinking level', { text: '{"model":"model-a"}' }, /but the panel can't tell whether the app applied that\.$/],
+  ['nothing that can be read', { text: 'oops' }, /but the panel can't tell/],
+  ['an error', { text: '{"model":"model-a","effort":"low"}', isError: true }, /but the panel can't tell/],
+  ['a denial', { deny: 'no' }, /but the panel can't tell/],
+  ['nothing, having no such tool', undefined, /but the panel can't tell/],
+] as const) {
+  test(`when the app tells of ${what}, the panel says that the profile may not be applied`, async ($, on) => {
+    const w = world(on, { store: { settings: ONE }, desktop: DESKTOP, ...(answer && { running: answer }) })
+    const ui = await open($, w)
+    await ui.press({ key: 'review-12' })
+    const said = await ui.find({ type: 'Text', text })
+    expect(said?.props.color).toBe('warning')
+    expect(w.toasts.at(-1)).toMatch(text)
+    expect(w.started).toHaveLength(1)
+    await ui.unmount()
+  })
+}
+
+test('a card asks for the profile, and the panel says that it cannot tell whether it will be applied', async ($, on) => {
+  const w = world(on, {
+    store: { settings: ONE },
+    desktop: (_, call) => (call.initiation === 'user_asked' ? { text: REFUSAL, isError: true } : { text: 'Proposed task_0123abcd' }),
+  })
+  const ui = await open($, w)
+  await ui.press({ key: 'review-12' })
+  expect(w.started.at(-1)).toMatchObject({ initiation: 'own_initiative', model: 'model-a', effort: 'low' })
+  expect(await says(ui, /It asks for profile "Quick", model-a with low thinking; the panel can't tell whether the app will apply that\.$/)).toBeDefined()
+  await ui.unmount()
+})
+
+test('in a terminal, the model and the level are arguments of their own, and the panel says that it cannot tell more', async ($, on) => {
+  const w = world(on, { store: { settings: ONE } })
+  const ui = await open($, w, 'terminal')
+  await ui.press({ key: 'review-12' })
+  const argv = w.background[0]?.argv ?? []
+  expect(argv.slice(argv.indexOf('--model'), argv.indexOf('--model') + 4)).toEqual(['--model', 'model-a', '--effort', 'low'])
+  expect(argv.at(-1)).toMatch(/^Use the issue-pr-review skill/)
+  expect(await says(ui, /asked for profile "Quick", model-a with low thinking; the panel can't tell whether claude applied that\.$/)).toBeDefined()
+  await ui.unmount()
+})
+
+for (const [what, settings] of [
+  ['no profile', {}],
+  ['a profile that no button has', { profiles: [QUICK] }],
+  ['a deleted profile', { profiles: [QUICK], reviewProfile: 'gone', resolveProfile: 'gone' }],
+] as const) {
+  for (const surface of ['desktop', 'terminal'] as const) {
+    test(`with ${what}, a session starts as it always did, on ${surface}`, async ($, on) => {
+      const w = world(on, { store: { settings }, ...(surface === 'desktop' && { desktop: DESKTOP, running: running('model-c', 'max') }) })
+      const ui = await open($, w, surface)
+      await pressBoth(ui)
+      expect([...w.started, ...w.background]).toHaveLength(2)
+      for (const call of w.started) expect('model' in call || 'effort' in call).toBe(false)
+      for (const { argv } of w.background) for (const flag of ['--model', '--effort']) expect(argv).not.toContain(flag)
+      expect(w.asked).toEqual([])
+      expect(w.toasts.join()).not.toMatch(/profile/i)
+      await ui.unmount()
+    })
+  }
+}
+
+test('without a profile, what is asked of the app and of claude has nothing new in it', () => {
+  const job = { kind: 'review' as const, command: 'issue-pr-review', numbers: [12], repo: { name: 'acme/app' } as never, root: '/work/app' }
+  expect(Object.keys(desktopRequest(job, true, undefined))).toEqual(['tool', 'initiation', 'context', 'title', 'name', 'prompt', 'background'])
+  expect(backgroundArgs(job, false, 0).slice(0, -1)).toEqual(['claude', '--bg', '--name', 'review-12', '--worktree', 'review-12-0'])
+})
+
+test('with more than one profile, a press asks which, the assigned one first, for that start alone', async ($, on) => {
+  const settings = { profiles: [QUICK, DEEP], reviewProfile: 'd' }
+  const w = world(on, { store: { settings }, desktop: DESKTOP, running: running('model-a', 'low') })
+  const ui = await open($, w)
+  const offered = async () => (await ui.findAll({ type: 'Button' })).filter(one => String(one.key).startsWith('pick-')).map(one => one.props.label)
+  await ui.press({ key: 'review-12' })
+  expect(w.started).toEqual([])
+  expect(await offered()).toEqual(['Deep', 'Quick', 'No profile'])
+  // A double click is not a choice.
+  await ui.press({ key: 'pick-review-12-d' })
+  expect(w.started).toEqual([])
+  await w.clock.advance(1000)
+  await ui.press({ key: 'pick-review-12-q' })
+  expect(w.started.map(one => one.model)).toEqual(['model-a'])
+  expect(await offered()).toEqual([])
+  expect(w.kept.get('settings')).toEqual(settings)
+
+  await ui.press({ key: 'review-12' })
+  await w.clock.advance(1000)
+  await ui.press({ key: 'pick-review-12-none' })
+  expect(w.started).toHaveLength(2)
+  expect('model' in (w.started[1] ?? {})).toBe(false)
+
+  // Nothing is assigned here, so none comes first.
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'resolve-7' })
+  expect(await offered()).toEqual(['No profile', 'Quick', 'Deep'])
+  await ui.press({ key: 'cancel-resolve-7' })
+  expect(await offered()).toEqual([])
+  expect(w.started).toHaveLength(2)
+  await ui.unmount()
+})
+
+test("the choice of a profile isn't shown on the same number of another repo", async ($, on) => {
+  let repo = 'app'
+  const w = world(on, {
+    store: { settings: { profiles: [QUICK, DEEP] } }, desktop: DESKTOP,
+    gh: args => (args[0] === 'repo' ? { stdout: JSON.stringify({ ...REPO, nameWithOwner: `acme/${repo}`, url: `https://github.com/acme/${repo}` }) } : undefined),
+  })
+  const ui = await open($, w)
+  await ui.press({ key: 'review-12' })
+  expect(await ui.find({ key: 'pick-review-12-q' })).toBeDefined()
+  repo = 'other'
+  await w.clock.advance(120_000)
+  await w.clock.settle()
+  expect(await ui.find({ key: 'review-12' })).toBeDefined()
+  expect(await ui.find({ key: 'pick-review-12-q' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the choice of a profile closes with its row and its list', async ($, on) => {
+  const w = world(on, { store: { settings: { profiles: [QUICK, DEEP] } }, desktop: DESKTOP })
+  const ui = await open($, w)
+  const isOffered = async () => (await ui.find({ key: 'pick-review-12-q' })) !== undefined
+  for (const leave of [
+    async () => void (await ui.press({ key: 'merge-13' })),
+    async () => { await ui.press({ key: 'tab-issues' }); await ui.press({ key: 'tab-prs' }) },
+    async () => { await ui.press({ key: 'settings' }); await ui.press({ key: 'settings' }) },
+    async () => void (await ui.input({ key: 'search-prs', text: 'PR', kind: 'change' })),
+  ]) {
+    await ui.press({ key: 'review-12' })
+    expect(await isOffered()).toBe(true)
+    await leave()
+    expect(await isOffered()).toBe(false)
+  }
+  expect(w.started).toEqual([])
+  await ui.unmount()
+})
+
+test('a profile deleted while the choice is open is not used, and the panel says so', async ($, on) => {
+  const w = world(on, { store: { settings: { profiles: [QUICK, DEEP] } }, desktop: DESKTOP })
+  const ui = await open($, w)
+  await ui.press({ key: 'review-12' })
+  w.kept.set('settings', { profiles: [DEEP] })
+  await w.clock.advance(1000)
+  await ui.press({ key: 'pick-review-12-q' })
+  expect('model' in (w.started[0] ?? { model: 1 })).toBe(false)
+  expect(await says(ui, /The profile you chose is deleted, so none is used\.$/)).toBeDefined()
+  await ui.unmount()
+})
+
+for (const [what, bad] of [['a model that reads as an option', { model: '--settings={}' }], ['an unknown thinking level', { effort: 'huge' }]] as const) {
+  test(`a kept profile with ${what} starts nothing, and both the row and the settings say why`, async ($, on) => {
+    const w = world(on, { store: { settings: { ...ONE, profiles: [{ ...QUICK, ...bad }] } } })
+    const ui = await open($, w, 'terminal')
+    await ui.press({ key: 'review-12' })
+    expect(w.background).toEqual([])
+    expect(await says(ui, /^No session started for #12: the profile "Quick" in the settings can't be used\. T/)).toBeDefined()
+    await ui.press({ key: 'settings' })
+    expect(await says(ui, /^Can't be used\. T/)).toBeDefined()
+    await ui.unmount()
+  })
+}
+
+test('auto-pilot takes no profile, and asks for none', async ($, on) => {
+  const w = world(on, { store: { settings: { ...ONE, profiles: [QUICK, DEEP] } }, commands: SKILLS, desktop: DESKTOP })
+  const ui = await open($, w)
+  await ui.press({ key: 'tab-issues' })
+  await ui.press({ key: 'autopilot' })
+  await ui.press({ key: 'check-7' })
+  await ui.press({ key: 'autopilot-start' })
+  expect(w.started).toHaveLength(1)
+  expect('model' in (w.started[0] ?? {})).toBe(false)
+  await ui.unmount()
+})
+
+test("a model's short name stands for its full one, and the full one is what is said", () => {
+  expect(appliedOf(QUICK, { model: 'vendor-model-a-2', effort: 'low' })).toEqual({ isApplied: true, text: 'Profile "Quick": vendor-model-a-2 with low thinking.' })
+  expect(appliedOf(QUICK, { model: 'vendor-model-ab', effort: 'low' }).isApplied).toBe(false)
+  expect(appliedOf({ ...QUICK, effort: '' }, { model: 'model-a', effort: 'max' }).isApplied).toBe(true)
+  expect(parseRunning('{"model":"a\\u001b[31m b","effort":7}')).toEqual({ model: '', effort: '' })
 })

@@ -1,7 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Ask, Branch, ButtonField, Draft, Issue, Listing, Narrowing, Notice, Opened, Order, PullRequest, Repo, Row, Service, Settings, View, Work } from '../types'
+import type {
+  Ask, Branch, ButtonField, Choice, Draft, Issue, Listing, Narrowing, Notice, Opened, Order, Profile, Profiled, ProfileDraft,
+  PullRequest, Repo, Row, Service, Settings, View, Work,
+} from '../types'
 import { gitReason, parseAtWork, tidyCheckout } from './checkout'
 import type { Git } from './checkout'
 import {
@@ -11,13 +14,16 @@ import {
 } from './github'
 import type { Sent } from './github'
 import {
-  DISMISS_TOOL, START_TOOL, WORK,
-  afterRefresh, backgroundArgs, backgroundId, checkedIn, desktopId, desktopRequest, isCardAsked, proposalId,
-  proposalRequest, refsOf,
+  DISMISS_TOOL, SESSION_TOOL, START_TOOL, WORK,
+  afterRefresh, appliedOf, backgroundArgs, backgroundId, checkedIn, desktopId, desktopRequest, inWords as runsOn, isCardAsked,
+  parseRunning, proposalId, proposalRequest, refsOf,
 } from './launch'
 import type { Job } from './launch'
 import { ALL, closersOf, isOpened, isOrder, passes, searchAfter, searchOf, sortLabels, visibleRows } from './rows'
-import { DEFAULTS, KINDS, parseSettings, promptProblem, readField, withChange } from './settings'
+import {
+  DEFAULTS, EFFORTS, KINDS, deletingProfile, parseSettings, profileProblem, promptProblem, readField, savingProfile,
+  startProblem, withChange,
+} from './settings'
 
 const PANE = 'git-panel'
 const TITLE = 'Git Panel'
@@ -54,6 +60,8 @@ const ORDERS: { value: Order; label: string }[] = [
   { value: 'status', label: 'Status' },
 ]
 
+/** No model, level or profile of the person's own, in a list of choices. */
+const USUAL = 'usual'
 const ANY = { value: 'any', label: 'Any' }
 const OPENED: { value: Opened; label: string }[] = [
   { value: 'any', label: 'Any' },
@@ -80,16 +88,18 @@ const AFTER_MERGE: { value: Settings['afterMerge']; label: string; means: string
       + 'unless something there could be lost or a session is at work in it.',
   },
 ]
+const PROFILED: Profiled[] = ['review', 'resolve']
+const NO_PROFILE = 'No profile'
 const inWords = new Intl.ListFormat('en')
 
 const EMPTY_VIEW: View = {
-  page: 'lists', settings: DEFAULTS, drafts: {},
+  page: 'lists', settings: DEFAULTS, drafts: {}, profileDraft: null,
   tab: 'prs', folder: null, isLoading: false, ask: null, busy: null,
   starting: [], results: {}, occupied: [], notice: null, autopilot: null, search: null,
   order: { prs: 'newest', issues: 'newest' }, isOnGitHub: false, service: null,
 }
 const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-6' })
-const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-11' })
+const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-12' })
 
 type $ = EngineInterface
 type Ran = { ok: boolean; stdout: string; reason: string }
@@ -119,19 +129,23 @@ async function loadSettings($: $): Promise<Settings> {
 }
 
 /** Answers why a choice couldn't be kept. It is then not taken: the next merge would go by the one in the store. */
-async function changeSettings($: $, change: Partial<Settings>): Promise<string | null> {
+async function changeSettings($: $, change: Partial<Settings> | ((kept: unknown) => Record<string, unknown>)): Promise<string | null> {
+  let settings: Settings
   try {
-    await $.store.set(SETTINGS, withChange(await $.store.get(SETTINGS), change))
+    const old = await $.store.get(SETTINGS)
+    const kept = withChange(old, typeof change === 'function' ? change(old) : change)
+    await $.store.set(SETTINGS, kept)
+    settings = parseSettings(kept)
   } catch (error) {
     return `Couldn't save the setting: ${reasonOf(error)}`
   }
-  await update($, view, now => ({ ...now, settings: { ...now.settings, ...change }, notice: null }))
+  await update($, view, now => ({ ...now, settings, notice: null }))
 
   return null
 }
 
-async function chooseAfterMerge($: $, afterMerge: Settings['afterMerge']) {
-  const why = await changeSettings($, { afterMerge })
+async function choose($: $, change: Partial<Settings>) {
+  const why = await changeSettings($, change)
   if (why) await patch($, { notice: { tone: 'bad', text: why } })
 }
 
@@ -149,16 +163,62 @@ async function saveField($: $, field: ButtonField, typed: string) {
   await setDraft($, field, why ? { text: typed, why } : undefined)
 }
 
-/** The person's own prompt for a button; empty for the skill's. Throws when it can't be told or used: the skill is not what they chose. */
-async function ownPrompt($: $, kind: Work): Promise<string> {
+const editProfile = ($: $, profileDraft: ProfileDraft | null) => patch($, { profileDraft })
+
+/** An id of its own from the start, so that saving twice adds one profile. */
+const newProfile = async ($: $): Promise<ProfileDraft> => {
+  const at = (await $.clock.now()).toString(36)
+  const nth = (await read($, view)).settings.profiles.length
+
+  return { profile: { id: `${at}-${nth}`, name: '', model: '', effort: '' }, isNew: true, why: null }
+}
+
+const typeProfile = ($: $, id: string, change: Partial<Profile>) =>
+  update($, view, now => (
+    now.profileDraft?.profile.id === id
+      ? { ...now, profileDraft: { ...now.profileDraft, profile: { ...now.profileDraft.profile, ...change }, why: null } }
+      : now
+  ))
+
+/** Closes the profile that is open, or says there why it couldn't be saved or deleted. */
+const settleProfile = ($: $, id: string, why: string | null) =>
+  update($, view, now => (
+    now.profileDraft?.profile.id === id ? { ...now, profileDraft: why ? { ...now.profileDraft, why } : null } : now
+  ))
+
+async function saveProfile($: $, id: string) {
+  const draft = (await read($, view)).profileDraft?.profile
+  if (draft?.id !== id) return
+  const profile = { ...draft, name: draft.name.trim(), model: draft.model.trim() }
+  // Another session may have taken the name since.
+  const { profiles } = await loadSettings($)
+  const why = profileProblem(profile, profiles) ?? (await changeSettings($, kept => savingProfile(kept, profile)))
+  await settleProfile($, id, why)
+}
+
+const deleteProfile = async ($: $, id: string) =>
+  settleProfile($, id, await changeSettings($, kept => deletingProfile(kept, id)))
+
+/**
+ * The person's own prompt for a button, empty for the skill's, and the profile to start with: the one `picked`
+ * for this start, else the button's. Throws when they can't be told or used: another start is not what they chose.
+ */
+async function ownChoices($: $, kind: Work, picked: string | undefined): Promise<{ prompt: string; profile: Profile | undefined; isGone: boolean }> {
   const kept = await $.store.get(SETTINGS).catch(error => {
     throw new Error(`couldn't read the settings: ${reasonOf(error)}`)
   })
-  const prompt = parseSettings(kept)[`${kind}Prompt`]
+  const settings = parseSettings(kept)
+  const prompt = settings[`${kind}Prompt`]
   const why = prompt && promptProblem(kind, prompt)
   if (why) throw new Error(`the prompt in the settings can't be used. ${why}`)
 
-  return prompt
+  // One that is deleted is none.
+  const id = picked ?? (kind === 'autopilot' ? '' : settings[`${kind}Profile`])
+  const profile = settings.profiles.find(one => one.id === id)
+  const problem = profile && startProblem(profile)
+  if (problem) throw new Error(`the profile "${profile.name}" in the settings can't be used. ${problem}`)
+
+  return { prompt, profile, isGone: !!picked && !profile }
 }
 
 async function openSettings($: $) {
@@ -313,8 +373,11 @@ const sortBy = ($: $, tab: View['tab'], order: Order) =>
 const isOpen = async ($: $) => (await $.ui.panes()).some(pane => pane.id === PANE)
 const openPane = ($: $) => $.ui.open({ id: PANE, title: TITLE, columns: 48 })
 
-const isSame = (ask: Ask | null, kind: Ask['kind'], number: number) =>
+const isSame = (ask: View['ask'], kind: Ask['kind'], number: number): ask is Ask =>
   ask?.kind === kind && ask.number === number
+/** Another repo, shown since, can have the same number. */
+const isChoosing = (ask: View['ask'], kind: Work, number: number, repo: Repo): ask is Choice =>
+  ask?.kind === kind && ask.number === number && ask.repo === repo.url
 
 /** The first press of Merge or Close: only asks. */
 async function askFor($: $, kind: Ask['kind'], number: number, head: string) {
@@ -334,10 +397,10 @@ async function takeAnswer($: $, kind: Ask['kind'], number: number): Promise<Ask 
   const pressedAt = await $.clock.now()
   let taken: Ask | null = null
   await update($, view, now => {
-    const isAnswer = !now.busy && isSame(now.ask, kind, number) && pressedAt - (now.ask?.at ?? 0) >= DOUBLE_CLICK_MS
-    taken = isAnswer ? now.ask : null
+    if (now.busy || !isSame(now.ask, kind, number) || pressedAt - now.ask.at < DOUBLE_CLICK_MS) return now
+    taken = now.ask
 
-    return isAnswer ? { ...now, ask: null, busy: { kind, number } } : now
+    return { ...now, ask: null, busy: { kind, number } }
   })
 
   return taken
@@ -575,17 +638,33 @@ async function propose($: $, key: string, job: Job, isInPlace: boolean) {
   if (old) await $.tool.call({ tool: DISMISS_TOOL, task_id: old, reason: 'Replaced by a newer card' }).catch(() => undefined)
 }
 
+/** What the app says of a session; empty when it doesn't. */
+const readSession = ($: $, id: string) =>
+  $.tool.call({ tool: SESSION_TOOL, session_id: id }).then(ran => (ran.deny === undefined && !ran.isError ? ran.text ?? '' : ''), () => '')
+
+/** `isUnsure`: the app was to say what the session runs on, and that isn't known to be the profile's. */
+type Launched = { isStarted: boolean; how: string; isUnsure?: boolean }
+
 /**
  * Starts the session and answers how to get to it, or that it waits on a card;
  * throws the reason when neither. `isOwn`: the app starts there when no folder is named.
  */
-async function launch($: $, key: string, job: Job, isInPlace: boolean, isOwn: boolean): Promise<{ isStarted: boolean; how: string }> {
-  if ((await $.tool.list()).some(tool => tool.name === START_TOOL)) {
+async function launch($: $, key: string, job: Job, isInPlace: boolean, isOwn: boolean): Promise<Launched> {
+  const { profile } = job
+  const tools = await $.tool.list()
+  if (tools.some(tool => tool.name === START_TOOL)) {
     const request = desktopRequest(job, isInPlace, isOwn ? undefined : job.root)
     const ran = await $.tool.call(request)
     const said = ran.deny ?? ran.text ?? ''
-    if (ran.deny === undefined && !ran.isError && desktopId(said)) {
-      return { isStarted: true, how: `It's "${request.title}", under this chat in the sidebar.` }
+    const session = ran.deny === undefined && !ran.isError ? desktopId(said) : undefined
+    if (session) {
+      const how = `It's "${request.title}", under this chat in the sidebar.`
+      if (!profile) return { isStarted: true, how }
+      // The start tool ignores a model above the chat's own, by its description, and may not say so.
+      const isTold = tools.some(tool => tool.name === SESSION_TOOL)
+      const { isApplied, text } = appliedOf(profile, parseRunning(isTold ? await readSession($, session) : ''))
+
+      return { isStarted: true, how: `${how} ${text}`, isUnsure: !isApplied }
     }
     if (!isCardAsked(said)) throw new Error(firstLine(said) || 'the app gave no reason')
     // A card is always for the chat's own project.
@@ -594,7 +673,11 @@ async function launch($: $, key: string, job: Job, isInPlace: boolean, isOwn: bo
     }
     await propose($, key, job, isInPlace)
 
-    return { isStarted: false, how: `Press Start on the card "${request.title}" in this chat.` }
+    return {
+      isStarted: false,
+      how: `Press Start on the card "${request.title}" in this chat.`
+        + (profile ? ` It asks for profile "${profile.name}", ${runsOn(profile)}; the panel can't tell whether the app will apply that.` : ''),
+    }
   }
   const ran = await $.process.run(backgroundArgs(job, isInPlace, await $.clock.now()), { cwd: job.root, timeoutMs: 60_000 })
   const id = backgroundId(ran.stdout)
@@ -602,7 +685,11 @@ async function launch($: $, key: string, job: Job, isInPlace: boolean, isOwn: bo
     throw new Error(firstLine(ran.stderr) || firstLine(ran.stdout) || `claude exited with ${ran.exitCode}`)
   }
 
-  return { isStarted: true, how: `Open it with: claude attach ${id}` }
+  return {
+    isStarted: true,
+    how: `Open it with: claude attach ${id}`
+      + (profile ? ` It was asked for profile "${profile.name}", ${runsOn(profile)}; the panel can't tell whether claude applied that.` : ''),
+  }
 }
 
 /** One item of one repo: another repo, shown later, can have the same number. Auto-pilot is one for all. */
@@ -621,8 +708,9 @@ async function commandOf($: $, skill: string): Promise<string> {
 /**
  * Runs the IDD skill, or the person's own prompt, in a new session, and sends this chat no prompt. The desktop
  * app may itself tell this chat when that session ends: its tool can't turn that off.
+ * `picked` is the profile chosen for this start alone, empty for none; left out, it's the button's own.
  */
-async function start($: $, kind: Job['kind'], numbers: number[], from: Repo) {
+async function start($: $, kind: Job['kind'], numbers: number[], from: Repo, picked?: string) {
   const { skill, verb } = WORK[kind]
   const refs = refsOf(numbers)
   const list = await read($, listing)
@@ -647,22 +735,23 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo) {
   let claimed: string | null = null
   let result: Notice
   try {
-    const template = await ownPrompt($, kind)
+    const { prompt: template, profile, isGone } = await ownChoices($, kind, picked)
     const way = template ? { template } : { command: await commandOf($, skill) }
 
     // A shell `cd` moves the chat's cwd, but not its project, where the app starts a session.
     const { project, shell } = await chatFolders($)
     const isOwn = root === project
     if (await claimFolder($, root, isOwn || root === shell)) claimed = root
-    const job: Job = { ...way, kind, numbers, repo, root }
-    const { isStarted, how } = await launch($, key, job, claimed !== null, isOwn)
+    const job: Job = { ...way, kind, numbers, repo, root, ...(profile && { profile }) }
+    const { isStarted, how, isUnsure } = await launch($, key, job, claimed !== null, isOwn)
     if (isStarted) {
       if (claimed) startedAt.set(claimed, await $.clock.now())
       claimed = null
     }
+    const said = isGone ? `${how} The profile you chose is deleted, so none is used.` : how
     result = isStarted
-      ? { tone: 'good', text: `${verb} of ${refs} started in a new session. ${how}` }
-      : { tone: 'wait', text: `${verb} of ${refs} is ready. ${how}` }
+      ? { tone: isUnsure || isGone ? 'wait' : 'good', text: `${verb} of ${refs} started in a new session. ${said}` }
+      : { tone: 'wait', text: `${verb} of ${refs} is ready. ${said}` }
   } catch (error) {
     result = { tone: 'bad', text: `No session started for ${refs}: ${reasonOf(error)}` }
   }
@@ -677,6 +766,21 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo) {
     // Claimed for a session that never came to be.
     occupied: now.occupied.filter(one => one !== claimed),
   }))
+}
+
+/** A press of Review or Resolve: with more than one profile, it first asks which. */
+async function pressWork($: $, kind: Profiled, number: number, from: Repo) {
+  // Another session may have added one.
+  if ((await loadSettings($)).profiles.length < 2) return void (await start($, kind, [number], from))
+  const at = await $.clock.now()
+  await patch($, { ask: { kind, number, repo: from.url, at }, notice: null })
+}
+
+async function pick($: $, kind: Profiled, number: number, from: Repo, profile: string) {
+  const pressedAt = await $.clock.now()
+  const { ask } = await read($, view)
+  if (!isChoosing(ask, kind, number, from) || pressedAt - ask.at < DOUBLE_CLICK_MS) return
+  await start($, kind, [number], from, profile)
 }
 
 /** Turns auto-pilot mode on, with nothing checked and without what the last start said. */
@@ -817,18 +921,47 @@ export const register: Register = on => {
     const isStarting = (kind: Job['kind'], number?: number) =>
       list?.repo != null && now.starting.includes(keyOf(list.repo, kind, number))
 
-    const work = (kind: Job['kind'], number: number, isPrimary: boolean) => {
+    const work = (kind: Profiled, number: number, isPrimary: boolean) => {
       const repo = list?.repo
       if (!repo) return null
       if (isStarting(kind, number)) return <Text dimColor>Starting…</Text>
+      if (isChoosing(now.ask, kind, number, repo)) {
+        return <Button key={`cancel-${kind}-${number}`} label="Cancel" onPress={() => patch($, { ask: null })} />
+      }
 
       return (
         <Button
           key={`${kind}-${number}`}
           label={now.settings[`${kind}Label`] || WORK[kind].verb}
           variant={isPrimary ? 'primary' : 'secondary'}
-          onPress={() => start($, kind, [number], repo)}
+          onPress={() => pressWork($, kind, number, repo)}
         />
+      )
+    }
+
+    /** Which profile this one start takes: the button's own first. */
+    const profileChoice = (kind: Profiled, number: number) => {
+      const repo = list?.repo
+      if (!repo || !isChoosing(now.ask, kind, number, repo)) return null
+      const { profiles } = now.settings
+      const own = profiles.find(one => one.id === now.settings[`${kind}Profile`])
+      const none = { id: '', name: NO_PROFILE }
+      const options = own ? [own, ...profiles.filter(one => one !== own), none] : [none, ...profiles]
+
+      return (
+        <Box flexDirection="column">
+          <Text dimColor>{WORK[kind].verb} #{number} with:</Text>
+          <Box gap="sm" flexWrap="wrap">
+            {options.map(({ id, name }, i) => (
+              <Button
+                key={`pick-${kind}-${number}-${id || 'none'}`}
+                label={name}
+                variant={i ? 'secondary' : 'primary'}
+                onPress={() => pick($, kind, number, repo, id)}
+              />
+            ))}
+          </Box>
+        </Box>
       )
     }
 
@@ -857,9 +990,10 @@ export const register: Register = on => {
     /** What becomes of the branch, for the question of a merge. */
     const branchFate = (repo: Repo, pr: PullRequest) => {
       const why = keptBecause(repo, list?.prs ?? [], pr)
-      const checkout = now.ask?.isTidying && !why && pr.base === repo.defaultBranch ? ` A checkout on it goes back to ${repo.defaultBranch}.` : ''
+      const asking = now.ask?.kind === 'merge' ? now.ask : null
+      const checkout = asking?.isTidying && !why && pr.base === repo.defaultBranch ? ` A checkout on it goes back to ${repo.defaultBranch}.` : ''
       if (repo.deletesBranch && !pr.isFork) return `GitHub then deletes the branch.${checkout}`
-      if (now.ask?.isBranchToGo && !why) return `the panel then deletes its branch on GitHub.${checkout}`
+      if (asking?.isBranchToGo && !why) return `the panel then deletes its branch on GitHub.${checkout}`
 
       return `the branch is kept${now.settings.afterMerge === 'delete' && why ? `: ${why}` : ''}.`
     }
@@ -888,6 +1022,7 @@ export const register: Register = on => {
               {isReady ? '' : `${pr.state}. `}Merges into {list.repo.name} with {list.repo.method ?? 'no allowed method'}; {branchFate(list.repo, pr)}
             </Text>
           )}
+          {profileChoice('review', pr.number)}
           {outcome('review', pr.number)}
         </Box>
       )
@@ -1008,6 +1143,7 @@ export const register: Register = on => {
             </Box>
           )}
           {isAsking && <Text color="warning">Closes it for everyone, without resolving it.</Text>}
+          {!piloted && profileChoice('resolve', issue.number)}
           {outcome('resolve', issue.number)}
         </Box>
       )
@@ -1182,6 +1318,96 @@ export const register: Register = on => {
       )
     }
 
+    const profileForm = ({ profile: { id, name, model, effort }, isNew, why }: ProfileDraft) => {
+      const type = (change: Partial<Profile>) => typeProfile($, id, change)
+      const submit = async (change: Partial<Profile>) => {
+        await type(change)
+        await saveProfile($, id)
+      }
+
+      return (
+        <Box key="profile-form" flexDirection="column">
+          <Input
+            key="profile-name"
+            label="Name"
+            placeholder="such as Quick"
+            value={name}
+            submitLabel="save"
+            onInput={typed => type({ name: typed })}
+            onSubmit={typed => submit({ name: typed })}
+          />
+          <Input
+            key="profile-model"
+            label="Model"
+            placeholder="the usual one"
+            value={model}
+            submitLabel="save"
+            onInput={typed => type({ model: typed })}
+            onSubmit={typed => submit({ model: typed })}
+          />
+          <Select
+            key="profile-effort"
+            label="Thinking level"
+            options={[
+              { value: USUAL, label: 'The usual one' }, ...EFFORTS,
+              // One that a newer panel kept.
+              ...(effort && !EFFORTS.some(one => one.value === effort) ? [{ value: effort }] : []),
+            ]}
+            value={effort || USUAL}
+            onSelect={value => type({ effort: value === USUAL ? '' : value })}
+          />
+          {why && <Text color="error">{why}</Text>}
+          <Box justifyContent="flex-end" gap="sm">
+            {!isNew && <Button key="delete-profile" label="Delete" onPress={() => deleteProfile($, id)} />}
+            <Button key="cancel-profile" label="Cancel" onPress={() => editProfile($, null)} />
+            <Button key="save-profile" label="Save" variant="primary" onPress={() => saveProfile($, id)} />
+          </Box>
+        </Box>
+      )
+    }
+
+    const profileSettings = () => {
+      const { settings, profileDraft } = now
+      const { profiles } = settings
+
+      return (
+        <Box flexDirection="column">
+          <Text weight="medium">Profiles</Text>
+          <Text dimColor>A model and a thinking level for the sessions that Review and Resolve start.</Text>
+          {profiles.map(profile => (
+            profileDraft?.profile.id === profile.id ? profileForm(profileDraft) : (
+              <Box key={`profile-${profile.id}`} justifyContent="space-between" alignItems="center" gap="sm">
+                <Box flexShrink={1} flexDirection="column">
+                  <Text wrap="truncate-end">{profile.name}</Text>
+                  {startProblem(profile)
+                    ? <Text color="error">Can't be used. {startProblem(profile)}</Text>
+                    : <Text dimColor wrap="truncate-end">{runsOn(profile)}</Text>}
+                </Box>
+                <Button
+                  key={`edit-profile-${profile.id}`}
+                  label="Change"
+                  onPress={() => editProfile($, { profile, isNew: false, why: null })}
+                />
+              </Box>
+            )
+          ))}
+          {profileDraft && !profiles.some(one => one.id === profileDraft.profile.id)
+            ? profileForm(profileDraft)
+            : <Box><Button key="add-profile" label="Add a profile" onPress={async () => editProfile($, await newProfile($))} /></Box>}
+          {profiles.length > 0 && PROFILED.map(kind => (
+            <Select
+              key={`${kind}Profile`}
+              label={`${WORK[kind].verb} starts with`}
+              options={[{ value: USUAL, label: NO_PROFILE }, ...profiles.map(({ id, name }) => ({ value: `=${id}`, label: name }))]}
+              value={profiles.some(one => one.id === settings[`${kind}Profile`]) ? `=${settings[`${kind}Profile`]}` : USUAL}
+              onSelect={value => choose($, { [`${kind}Profile`]: value === USUAL ? '' : value.slice(1) })}
+            />
+          ))}
+          {profiles.length > 1 && <Text dimColor>With more than one, each press asks which to use, that one first.</Text>}
+        </Box>
+      )
+    }
+
     const settingsPage = () => (
       <Box flexDirection="column" gap="md">
         <Box flexDirection="column">
@@ -1197,7 +1423,7 @@ export const register: Register = on => {
                       key={`after-merge-${value}`}
                       label={`${isChosen ? '●' : '○'} ${label}`}
                       variant={isChosen ? 'primary' : 'secondary'}
-                      onPress={() => chooseAfterMerge($, value)}
+                      onPress={() => choose($, { afterMerge: value })}
                     />
                   </Box>
                   <Text dimColor>{means}</Text>
@@ -1206,6 +1432,7 @@ export const register: Register = on => {
             })}
           </Box>
         </Box>
+        {profileSettings()}
         {KINDS.map(buttonSettings)}
       </Box>
     )

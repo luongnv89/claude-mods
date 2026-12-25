@@ -95,7 +95,7 @@ Each issue shows its labels, with a dot in the color they have on GitHub. `+2` m
 
 - **Merge** asks first and merges on the second press. It uses squash if the repo allows it, else a merge commit, else rebase. GitHub refuses the merge if the branch changed since the list was read. It says first whether the branch will go: the panel keeps it unless you [choose otherwise](#settings), and the repo's own GitHub setting still applies. Once GitHub accepts the merge, the panel says that it merged, that it's waiting for its checks or the merge queue, or, when its state can't be read, only that the merge was sent. Then it refreshes the list.
 - **Close** asks first too, then closes the issue without resolving it.
-- **Review** and **Resolve** each start the IDD skill in a new session, and put no prompt in the current chat. These skills can commit, push and open pull requests, and a review can merge when the repo's `.idd.yml` says so. You can give either button [your own label and prompt](#settings).
+- **Review** and **Resolve** each start the IDD skill in a new session, with the model and thinking level of a [profile](#profiles) if you like, and put no prompt in the current chat. These skills can commit, push and open pull requests, and a review can merge when the repo's `.idd.yml` says so. You can give either button [your own label and prompt](#settings).
 
 Titles and descriptions are never put in the prompt, since anyone can write those: Claude is told only the numbers and the repo's name.
 
@@ -149,6 +149,26 @@ Nothing else is filled in: a prompt with `{title}`, say, is refused, and so is o
 
 When the panel can't read the settings, or finds a prompt there that it can't use, these buttons start nothing and say why, rather than run a skill you may have replaced.
 
+#### Profiles
+
+A profile names a model and a thinking level for the sessions that **Review** and **Resolve** start. **Add a profile**, under **Profiles** in the settings, takes:
+
+- a **name** of your own, up to 20 characters wide;
+- a **model**, written as Claude Code's `--model` takes it. The panel has no list of models and checks only that it can be a name, so a misspelled one is found out only when the session starts;
+- a **thinking level**: low, medium, high, extra high or max.
+
+The model or the thinking level can be left as the usual one, but not both. **Change** opens a profile again, to edit or delete it.
+
+**Review starts with** and **Resolve starts with** give each button a profile. With only one profile, a press uses the button's own at once. With more, it asks which one to use for that start, with the button's own first and **No profile** among them. Without a profile, or once it's deleted, a session starts as if there were none. Auto-pilot takes no profile.
+
+A profile can't always be applied, and the panel says what it knows:
+
+- **In the desktop app**, the app ignores a model above the one of the chat you're in, and wants a thinking level no higher than that chat's. After the start the panel asks the app what the session has. It says so when that differs from the profile, or when the app doesn't tell.
+- **On a card**, the panel can't tell: the session starts only when you press the card.
+- **In a terminal**, `claude` gets both, but doesn't say whether it could use them. Open the session to see.
+
+A profile in the settings that can't be used, such as one with a thinking level the panel doesn't know, starts nothing, and the panel says why.
+
 ### Auto-pilot
 
 **Auto-pilot**, above the issues, hands several of them to one session:
@@ -177,7 +197,7 @@ When no session can be started, the panel says why and nothing runs. In a folder
 
 ## Limits
 
-GitHub only. A mobile app that can't draw a text field in a panel shows no search and no labels or prompts to change, and one that can't draw a list of choices shows no sorting or filters.
+GitHub only. A mobile app that can't draw a text field in a panel shows no search and no labels, prompts or profiles to change, and one that can't draw a list of choices shows no sorting or filters, and no way to give a button its profile.
 
 ## License
 

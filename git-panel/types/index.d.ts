@@ -70,6 +70,7 @@ export type Listing = {
   fetchedAt: number
 }
 
+/** The question of a second press, before something on GitHub changes. */
 export type Ask = {
   kind: 'merge' | 'close'
   number: number
@@ -84,6 +85,23 @@ export type Ask = {
 /** What a button hands to a new session. */
 export type Work = 'review' | 'resolve' | 'autopilot'
 
+/** The buttons that can start with a profile. */
+export type Profiled = Exclude<Work, 'autopilot'>
+
+/** The question of which profile one start takes, for a row of the repo at this URL. */
+export type Choice = { kind: Profiled; number: number; repo: string; at: number }
+
+/** What a new session starts with. */
+export type Profile = {
+  /** Stays when the name changes, so that a button keeps its profile. */
+  id: string
+  name: string
+  /** As the person wrote it; empty for the usual one. */
+  model: string
+  /** One of the thinking levels; empty for the usual one. */
+  effort: string
+}
+
 /** What each of those buttons says, and the prompt it sends; empty for the panel's own. */
 export type ButtonField = `${Work}Label` | `${Work}Prompt`
 
@@ -91,7 +109,14 @@ export type ButtonField = `${Work}Label` | `${Work}Prompt`
 export type Settings = Record<ButtonField, string> & {
   /** What the panel does with a pull request's branch once it's merged: on GitHub, and in a checkout that is on it. */
   afterMerge: 'keep' | 'delete'
+  profiles: Profile[]
+  /** The id of the profile that button starts with; empty for none. */
+  reviewProfile: string
+  resolveProfile: string
 }
+
+/** The profile being added or changed, as typed, and why it couldn't be saved. */
+export type ProfileDraft = { profile: Profile; isNew: boolean; why: string | null }
 
 /** What is typed in a field of the settings and not saved, and why it couldn't be. */
 export type Draft = { text: string; why: string | null }
@@ -127,11 +152,14 @@ export type View = {
   page: 'lists' | 'settings'
   settings: Settings
   drafts: Partial<Record<ButtonField, Draft>>
+  /** Null while no profile is open to be changed. */
+  profileDraft: ProfileDraft | null
   tab: 'prs' | 'issues'
   /** A folder named with /git-panel <folder>; null follows the session. */
   folder: string | null
   isLoading: boolean
-  ask: Ask | null
+  /** At most one row asks something at a time. */
+  ask: Ask | Choice | null
   busy: { kind: 'merge' | 'close'; number: number } | null
   /** Sessions being started, as `https://github.com/acme/app resolve-12`. */
   starting: string[]
