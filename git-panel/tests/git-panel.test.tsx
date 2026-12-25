@@ -2175,6 +2175,9 @@ for (const [what, more, why] of [
   ['has another session at work', { agents: atWork({ status: 'busy' }) }, IN_USE],
   ['has another session at work in a folder of it', { agents: atWork({ cwd: '/work/app/src', status: 'busy' }) }, IN_USE],
   ['has a background session waiting for an answer', { agents: atWork({ kind: 'background', state: 'blocked' }) }, IN_USE],
+  ['has a background session between two steps', { agents: atWork({ kind: 'background', state: 'working', status: 'idle' }) }, IN_USE],
+  ['has an idle background session waiting for an answer', { agents: atWork({ kind: 'background', state: 'blocked', status: 'idle' }) }, IN_USE],
+  ['has a session that says nothing of its work', { agents: atWork({}) }, IN_USE],
   ["can't be asked for its sessions", { agents: () => 'missing' }, UNREAD],
   ['is asked for its sessions in vain', { agents: () => ({ exitCode: 1 }) }, UNREAD],
   ['gets nonsense for its sessions', { agents: () => ({ stdout: '{}' }) }, UNREAD],
@@ -2217,6 +2220,7 @@ for (const [what, more, why] of [
 for (const [what, agents] of [
   ['is idle in it', atWork({ status: 'idle' })],
   ['is over', atWork({ kind: 'background', state: 'done' })],
+  ['is over and not yet closed', atWork({ kind: 'background', state: 'done', status: 'idle' })],
   ['is at work in another folder', atWork({ cwd: '/work/other', status: 'busy' })],
   ['is at work in a folder that is gone', atWork({ cwd: '/broken', status: 'busy' })],
 ] as const) {

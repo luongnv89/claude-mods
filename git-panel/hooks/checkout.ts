@@ -155,8 +155,10 @@ type Session = { cwd?: unknown; status?: unknown; state?: unknown }
 export function parseAtWork(json: string): string[] | null {
   try {
     const sessions = JSON.parse(json) as Session[]
+    // A background session's `state` says whether it has more to do: its process is idle too while it waits for CI.
     const isOver = ({ status, state }: Session) =>
-      status === 'idle' || (status === undefined && ['done', 'failed', 'stopped'].includes(String(state)))
+      (status === undefined || status === 'idle')
+      && (state === undefined ? status === 'idle' : ['done', 'failed', 'stopped'].includes(String(state)))
     const folders = sessions.filter(one => !isOver(one)).map(one => one.cwd)
 
     return folders.every(folder => typeof folder === 'string') ? folders : null
