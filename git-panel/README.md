@@ -106,13 +106,30 @@ Titles and descriptions are never put in the prompt, since anyone can write thos
 **After a merge** says what becomes of a pull request's branch:
 
 - **Keep the branch**, the usual: the panel leaves it on GitHub.
-- **Delete the branch**: the panel deletes it on GitHub, once GitHub says that the pull request is merged. Your local branches and checkout stay as they are.
+- **Delete the branch**: the panel deletes it on GitHub, once GitHub says that the pull request is merged. If your checkout is on that branch, the panel then [tidies it](#your-checkout-after-a-merge).
 
-With either one, a repo whose own GitHub setting deletes merged branches still does that; the panel then leaves it to GitHub.
+With either one, a repo whose own GitHub setting deletes merged branches still does that; the panel then leaves it to GitHub, and tidies your checkout only with **Delete the branch**.
 
 The panel never deletes a fork's branch, the default branch, the branch merged into, or one that another open pull request of the repo uses, to merge from or into. It asks GitHub for those again after the merge, so the ones not listed count too. It also keeps the branch when GitHub doesn't say enough to rule those out, or when something was pushed to it since the merge. A merge that waits for its checks or the merge queue keeps its branch too: the panel doesn't follow it further.
 
 After the merge, the panel says whether the branch was deleted, or why not. If the delete fails, the pull request is merged all the same. A setting that can't be saved isn't changed, and the panel says so.
+
+#### Your checkout after a merge
+
+With **Delete the branch**, once the branch is gone from GitHub, a checkout that is on it ends on the default branch with the merge in it. The panel fetches the default branch from the remote that your local one follows, moves your local one forward to it, switches, and deletes the local copy of the merged branch.
+
+It forces nothing. It leaves the checkout as it is, and says why, when:
+
+- it has uncommitted or untracked files, an untracked `.idd/` included, or an unfinished merge, rebase or bisect;
+- a session on this computer is at work in it or waits for you there, or the panel can't tell. It asks `claude agents --json`, which knows the sessions of the Claude account in use;
+- it's on no branch, or another worktree has the default branch;
+- there is no local default branch, or it follows no remote, has commits of its own, or can't be brought up to the merge;
+- the pull request was merged into another branch than the default one;
+- git refuses the switch, for instance because it would overwrite an ignored file. The local default branch may be up to date by then.
+
+The local copy of the merged branch is deleted only when each of its commits was in the pull request as it merged. Otherwise the checkout still goes to the default branch, and the panel says why the local branch is kept.
+
+A checkout on any other branch isn't touched, and neither is its copy of the merged one. The same goes when the branch stays on GitHub, or the merge waits for its checks or the merge queue. Whatever becomes of the checkout, the pull request is merged. Your git hooks don't run for these steps.
 
 **Review button**, **Resolve button** and **Auto-pilot button** each have two fields. Press Enter or **Save** to keep what you typed, and **Use the default** to go back to the panel's own.
 
