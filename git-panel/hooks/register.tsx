@@ -9,10 +9,16 @@ import { gitReason, parseAtWork, tidyCheckout } from './checkout'
 import type { Git } from './checkout'
 import {
   CLOSES_ARGS, ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS, STATES,
-  age, closeArgs, deleteBranchArgs, firstLine, fitLabels, hasGitHubRemote, isGitHubUrl, keptBecause, mergeArgs,
-  parseCloses, parseIssues, parsePrs, parseRepo, parseSent, parseService, parseUsers, prStateArgs, shorten, tipArgs, usersArgs,
+  age, firstLine, fitLabels, forgeName, hasGitHubRemote, isGitHubUrl, keptBecause,
+  parseCloses, parseIssues, parsePrs, parseRepo, parseService, prRef, shorten,
 } from './github'
 import type { Sent } from './github'
+import {
+  ANY_SIGN_IN_ARGS, GITLAB_STATES,
+  forgeOf, gitLabIssueArgs, glabEnv, glabReason, homeOf, inWordsOf, isNamedGitLab, mrArgs, parseGitLabIssues, parseMrs, parseProject,
+  projectArgs, signInArgs, signInFirst,
+} from './gitlab'
+import type { Place } from './gitlab'
 import {
   DISMISS_TOOL, SESSION_TOOL, START_TOOL, WORK,
   afterRefresh, appliedOf, backgroundArgs, backgroundId, checkedIn, desktopId, desktopRequest, inWords as runsOn, isCardAsked,
@@ -88,6 +94,18 @@ const AFTER_MERGE: { value: Settings['afterMerge']; label: string; means: string
       + 'unless something there could be lost or a session is at work in it.',
   },
 ]
+const GITLAB_STATUSES = { label: 'Status', options: [ANY, ...GITLAB_STATES.map(value => ({ value }))] }
+const NO_GH = 'GitHub CLI (gh) not found. Install it from https://cli.github.com'
+/** Whether gh says that no remote is on a host it knows, or that it's signed in to none. */
+const knowsNoHost = (reason: string) => reason.includes('known GitHub host') || reason.startsWith('To get started with GitHub CLI')
+/** Why some of the panel isn't there for a repo on GitLab, and what differs. */
+const ON_GITLAB = {
+  prs: "Review isn't offered on GitLab: its skill works with GitHub only.",
+  issues: "Resolve and Auto-pilot aren't offered on GitLab: their skills work with GitHub only. "
+    + "Nor is the PR filter: GitLab's list doesn't say which merge requests close an issue.",
+  keep: 'The panel leaves the branch on GitLab. A merge request that is set to delete its branch still does.',
+  settings: "The repo shown is on GitLab, where Review, Resolve and Auto-pilot aren't offered: their skills work with GitHub only.",
+}
 const PROFILED: Profiled[] = ['review', 'resolve']
 const NO_PROFILE = 'No profile'
 const inWords = new Intl.ListFormat('en')
@@ -98,7 +116,7 @@ const EMPTY_VIEW: View = {
   starting: [], results: {}, occupied: [], notice: null, autopilot: null, search: null,
   order: { prs: 'newest', issues: 'newest' }, isOnGitHub: false, service: null,
 }
-const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-6' })
+const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-7' })
 const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-12' })
 
 type $ = EngineInterface
@@ -242,7 +260,7 @@ async function findGh($: $): Promise<string> {
     const found = await $.process.run([path, '--version']).then(ran => ran.exitCode === 0, () => false)
     if (found) return (ghPath = path)
   }
-  throw new Error('GitHub CLI (gh) not found. Install it from https://cli.github.com')
+  throw new Error(NO_GH)
 }
 
 async function gh($: $, args: readonly string[], cwd: string): Promise<Ran> {
@@ -261,6 +279,45 @@ async function gh($: $, args: readonly string[], cwd: string): Promise<Ran> {
   }
 }
 
+let glabPath: string | undefined
+async function findGlab($: $, env: Record<string, string>): Promise<string> {
+  if (glabPath) return glabPath
+  for (const path of ['glab', '/opt/homebrew/bin/glab', '/usr/local/bin/glab']) {
+    const found = await $.process.run([path, '--version'], { env }).then(ran => ran.exitCode === 0, () => false)
+    if (found) return (glabPath = path)
+  }
+  throw new Error('GitLab CLI (glab) not found. Install it from https://gitlab.com/gitlab-org/cli')
+}
+
+/** Runs glab for one host. Only `glab` below may ask it for more than its own settings. */
+async function runGlab($: $, host: string, args: readonly string[], cwd: string): Promise<Ran> {
+  try {
+    const env = glabEnv(host)
+    const ran = await $.process.run([await findGlab($, env), ...args], { cwd, timeoutMs: 60_000, env })
+    // A part of a list isn't JSON.
+    if (ran.isStdoutTruncated) return { ok: false, stdout: '', reason: `the answer of ${host} is too long to read` }
+
+    return { ok: ran.exitCode === 0, stdout: ran.stdout, reason: glabReason(ran.stderr, host) || `glab exited with ${ran.exitCode}` }
+  } catch (error) {
+    return { ok: false, stdout: '', reason: reasonOf(error) }
+  }
+}
+
+/** Whether glab has a sign-in to this very host. No when that can't be told. Sends nothing. */
+async function isSignedIn($: $, host: string, cwd: string): Promise<boolean> {
+  const [own, any] = await Promise.all([signInArgs(host), ANY_SIGN_IN_ARGS].map(args => runGlab($, host, args, cwd)))
+
+  return !!own?.ok && own.stdout.trim() !== '' && !!any?.ok && any.stdout.trim() === ''
+}
+
+/** Asks GitLab something, unless the person isn't signed in to that host any more: it then gets no request at all. */
+const glab = async ($: $, { host }: Pick<Place, 'host'>, args: readonly string[], cwd: string): Promise<Ran> =>
+  (await isSignedIn($, host, cwd)) ? runGlab($, host, args, cwd) : { ok: false, stdout: '', reason: signInFirst(host) }
+
+/** Asks the place the repo is on, with that place's own tool. */
+const askForge = ($: $, repo: Repo, args: readonly string[], cwd: string): Promise<Ran> =>
+  repo.gitlab ? glab($, repo.gitlab, args, cwd) : gh($, args, cwd)
+
 /** The repo's top folder; null when git says the folder is in none. Throws when git can't run. */
 async function rootOf($: $, folder: string): Promise<string | null> {
   const ran = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { cwd: folder }).catch(error => {
@@ -268,6 +325,47 @@ async function rootOf($: $, folder: string): Promise<string | null> {
   })
 
   return ran.exitCode === 0 ? ran.stdout.trim() : null
+}
+
+/**
+ * Whether a checkout's place is a GitLab: one that glab is signed in to. Throws what is missing when its host can
+ * only be a GitLab. Otherwise no, and it's for gh to tell what it is.
+ */
+async function isOnGitLab($: $, place: Place, root: string): Promise<boolean> {
+  try {
+    await findGlab($, glabEnv(place.host))
+  } catch (error) {
+    if (isNamedGitLab(place)) throw error
+
+    return false
+  }
+  if (await isSignedIn($, place.host, root)) return true
+  if (isNamedGitLab(place)) throw new Error(signInFirst(place.host))
+
+  return false
+}
+
+/** Whether gh has no part in a checkout: none of its remotes is on a GitHub that gh knows, or there is no gh. */
+async function isNoGitHub($: $, root: string): Promise<boolean> {
+  const ran = await gh($, REPO_ARGS, root)
+
+  return !ran.ok && (knowsNoHost(ran.reason) || ran.reason === NO_GH)
+}
+
+async function fetchGitLab($: $, place: Place, base: Listing): Promise<Listing> {
+  // Alone first: it renews a sign-in that has run out, which calls at the same time would each try, and only one can.
+  const project = await glab($, place, projectArgs(place), base.root)
+  if (!project.ok) return { ...base, error: `Can't read ${place.project} on ${place.host}: ${project.reason}` }
+  const [mrs, issues] = await Promise.all([mrArgs(place), gitLabIssueArgs(place)].map(args => glab($, place, args, base.root)))
+
+  return {
+    ...base,
+    repo: parseProject(project.stdout, place),
+    prs: mrs?.ok ? parseMrs(mrs.stdout) : [],
+    prsError: mrs?.ok ? null : mrs?.reason ?? '',
+    issues: issues?.ok ? parseGitLabIssues(issues.stdout) : [],
+    issuesError: issues?.ok ? null : issues?.reason ?? '',
+  }
 }
 
 async function fetchListing($: $, folder: string | null): Promise<Listing> {
@@ -281,10 +379,28 @@ async function fetchListing($: $, folder: string | null): Promise<Listing> {
   }
   if (root === null) return { ...base, error: 'Not a git repository.' }
 
+  const remotes = await $.process.run(['git', 'remote', '-v'], { cwd: root }).catch(() => null)
+  const text = remotes?.exitCode === 0 ? remotes.stdout : ''
+  // Glab isn't run for a repo that gh can list.
+  const home = hasGitHubRemote(text) ? null : homeOf(text)
+  if (home && (!home.isMixed || (await isNoGitHub($, root)))) {
+    try {
+      if (await isOnGitLab($, home.place, root)) return await fetchGitLab($, home.place, base)
+    } catch (error) {
+      return { ...base, error: reasonOf(error) }
+    }
+  }
+
   const [repo, prs, issues, closes] = await Promise.all([
     gh($, REPO_ARGS, root), gh($, PR_ARGS, root), gh($, ISSUE_ARGS, root), gh($, CLOSES_ARGS, root),
   ])
-  if (!repo.ok) return { ...base, error: repo.reason }
+  if (!repo.ok) {
+    // Nothing tells a GitLab from another host by its name alone.
+    const hint = home && (knowsNoHost(repo.reason) || repo.reason === NO_GH) && !home.place.host.includes('github')
+      ? `${repo.reason.endsWith('.') ? '' : '.'} If ${home.place.host} is a GitLab, sign in to it: glab auth login --hostname ${home.place.host}` : ''
+
+    return { ...base, error: `${repo.reason}${hint}` }
+  }
 
   return {
     ...base,
@@ -353,7 +469,7 @@ async function refresh($: $) {
     search: searchAfter(now.search, next.repo),
   }))
   if (!next.repo) return
-  const isThere = isGitHubUrl(next.repo.url)
+  const isThere = !next.repo.gitlab && isGitHubUrl(next.repo.url)
   if (onGitHub.get(next.root) === isThere) return
   onGitHub.set(next.root, isThere)
   void readService($, folder, mine)
@@ -413,15 +529,16 @@ async function takeAnswer($: $, kind: Ask['kind'], number: number): Promise<Ask 
   return taken
 }
 
-/** Why a branch must stay for another open pull request, as GitHub has them now; null when none uses it. */
+/** Why a branch must stay for another open pull request, as the place it's on has them now; null when none uses it. */
 async function usedBy($: $, root: string, repo: Repo, merged: Branch): Promise<string | null> {
+  const forge = forgeOf(repo)
   const answers = await Promise.all(
-    (['base', 'head'] as const).map(side => gh($, usersArgs(repo, side, merged.ref), root)),
+    (['base', 'head'] as const).map(side => askForge($, repo, forge.users(repo, side, merged.ref), root)),
   )
-  const unsure = "couldn't tell whether another open pull request uses it"
+  const unsure = inWordsOf(repo, "couldn't tell whether another open pull request uses it")
   const refused = answers.find(ran => !ran.ok)
   if (refused) return `${unsure} (${refused.reason})`
-  const users = answers.map(ran => parseUsers(ran.stdout))
+  const users = answers.map(ran => forge.parseUsers(ran.stdout))
   const why = keptBecause(repo, users.flatMap(some => some ?? []), merged)
   if (why) return why
 
@@ -434,12 +551,15 @@ type Fate = Notice & { isGone: boolean }
 
 /** Deletes the branch of a pull request that is merged, and says how that went; the merge stands either way. */
 async function deleteBranch($: $, { root, prs }: Listing, repo: Repo, merged: Branch, head: string): Promise<Fate> {
-  const done = `Merged #${merged.number}`
-  const kept = (why: string): Fate => ({ tone: 'good', text: `${done}. Its branch is kept: ${why}.`, isGone: false })
+  const forge = forgeOf(repo)
+  const done = `Merged ${prRef(repo, merged.number)}`
+  // GitLab may still delete it by the merge request's own setting, whatever the panel does.
+  const isKept = merged.deletesBranch ? 'The panel leaves its branch to GitLab' : 'Its branch is kept'
+  const kept = (why: string): Fate => ({ tone: 'good', text: `${done}. ${isKept}: ${why}.`, isGone: false })
   const failed = (why: string): Fate => ({ tone: 'wait', text: `${done}, but couldn't delete its branch: ${why}`, isGone: false })
   const gone: Fate = { tone: 'good', text: `${done}. Its branch was already gone.`, isGone: true }
 
-  // As GitHub says after the merge: the list may be older than a change of its base.
+  // As it is after the merge: the list may be older than a change of its base.
   const why = keptBecause(repo, prs, merged)
   if (why) return kept(why)
   // Its row is gone already, and no other merge can start before this ends.
@@ -447,14 +567,16 @@ async function deleteBranch($: $, { root, prs }: Listing, repo: Repo, merged: Br
   // The list holds only so many, and may be minutes old.
   const use = await usedBy($, root, repo, merged)
   if (use) return kept(use)
-  const tip = await gh($, tipArgs(repo, merged.ref), root)
+  const tip = await askForge($, repo, forge.tip(repo, merged.ref), root)
   if (!tip.ok) return tip.reason.includes('HTTP 404') ? gone : failed(tip.reason)
   // Something pushed since the merge would be lost with it.
-  if (!head || tip.stdout.trim() !== head) return kept("it's no longer at the commit that merged")
-  const ran = await gh($, deleteBranchArgs(repo, merged.ref), root)
+  if (!head || forge.parseTip(tip.stdout) !== head) return kept("it's no longer at the commit that merged")
+  const lock = forge.lockOf(tip.stdout)
+  if (lock) return kept(lock)
+  const ran = await askForge($, repo, forge.deleteBranch(repo, merged.ref), root)
   if (ran.ok) return { tone: 'good', text: `${done} and deleted its branch.`, isGone: true }
 
-  return ran.reason.includes('Reference does not exist') ? gone : failed(ran.reason)
+  return ran.reason.includes(forge.gone) ? gone : failed(ran.reason)
 }
 
 // An app-launched session may not have these on its PATH either.
@@ -532,7 +654,7 @@ async function tidy($: $, root: string, repo: Repo, sent: Sent, notice: Notice):
       exists: path => $.fs.exists(path),
       whyInUse: async () => (isStarting ? 'a session is being started' : await whyInUse($, root)),
       onStart: () => patch($, { notice: { tone: 'wait', text: `${notice.text} Tidying your checkout…` } }),
-    }, { ...sent, defaultBranch: repo.defaultBranch ?? '' })
+    }, { ...sent, defaultBranch: repo.defaultBranch ?? '', forge: forgeName(repo) })
   } catch (error) {
     return { tone: 'wait', text: `Couldn't tidy your checkout: ${reasonOf(error)}` }
   } finally {
@@ -544,16 +666,18 @@ async function merge($: $, number: number) {
   const ask = await takeAnswer($, 'merge', number)
   const list = await read($, listing)
   if (!ask) return
-  if (!list?.repo?.method) {
-    return void (await patch($, {
-      busy: null, notice: { tone: 'bad', text: `Can't merge #${number}: the repo allows no merge method.` },
-    }))
+  const ref = prRef(list?.repo, number)
+  const args = list?.repo && forgeOf(list.repo).merge(list.repo, number, ask.head)
+  if (!list?.repo || !args) {
+    const why = list?.repo?.gitlab ? "GitLab didn't say which commit it's at" : 'the repo allows no merge method'
+
+    return void (await patch($, { busy: null, notice: { tone: 'bad', text: `Can't merge ${ref}: ${why}.` } }))
   }
   const { repo, root } = list
-  const ran = await gh($, mergeArgs(repo, list.repo.method, number, ask.head), root)
-  // What GitHub says of it, not gh's exit code: a queue or auto-merge leaves it open.
-  const seen = await gh($, prStateArgs(repo, number), root)
-  const sent = parseSent(seen.ok ? seen.stdout : '', number)
+  const ran = await askForge($, repo, args, root)
+  // What the place says of it, not the tool's exit code: a queue or auto-merge leaves it open.
+  const seen = await askForge($, repo, forgeOf(repo).sent(repo, number), root)
+  const sent = forgeOf(repo).parseSent(seen.ok ? seen.stdout : '', number)
   const isMerged = sent.state === 'MERGED'
   const left = ask.isBranchToGo ? " The panel won't delete its branch or change your checkout."
     : ask.isTidying ? " The panel won't change your checkout."
@@ -564,16 +688,16 @@ async function merge($: $, number: number) {
   const fate: Fate | null = !isMerged ? null
     : ask.isBranchToGo ? await deleteBranch($, list, repo, sent, ask.head)
     // Where GitHub deletes them itself, by what it says of this one after the merge.
-    : { tone: 'good', text: `Merged #${number}.`, isGone: repo.deletesBranch && keptBecause(repo, list.prs, sent) === null }
+    : { tone: 'good', text: `Merged ${ref}.`, isGone: repo.deletesBranch && keptBecause(repo, list.prs, sent) === null }
   const tidied = fate?.isGone && ask.isTidying ? await tidy($, root, repo, sent, fate) : null
   await patch($, {
     busy: null,
     notice: fate && tidied ? { tone: tidied.tone === 'wait' ? 'wait' : fate.tone, text: `${fate.text} ${tidied.text}` }
       : fate ? { tone: fate.tone, text: fate.text }
-      : !ran.ok ? { tone: 'bad', text: `Can't merge #${number}: ${ran.reason}` }
+      : !ran.ok ? { tone: 'bad', text: `Can't merge ${ref}: ${ran.reason}` }
       : sent.state === 'OPEN'
-        ? { tone: 'wait', text: `Merge of #${number} accepted; it's waiting for its checks or the merge queue.${left}` }
-      : { tone: 'wait', text: `Merge sent for #${number}; refreshing the list to see its state.${left}` },
+        ? { tone: 'wait', text: `Merge of ${ref} accepted; it's waiting for its checks or the merge queue.${left}` }
+      : { tone: 'wait', text: `Merge sent for ${ref}; refreshing the list to see its state.${left}` },
   })
   await refresh($)
 }
@@ -583,7 +707,7 @@ async function close($: $, number: number) {
   const list = await read($, listing)
   if (!ask) return
   const ran = list?.repo
-    ? await gh($, closeArgs(list.repo, number), list.root)
+    ? await askForge($, list.repo, forgeOf(list.repo).close(list.repo, number), list.root)
     : { ok: false, reason: 'the repo is no longer listed' }
   if (ran.ok) {
     await update($, listing, now => now && { ...now, issues: now.issues.filter(one => one.number !== number) })
@@ -880,7 +1004,7 @@ export const register: Register = on => {
     if (e.props.placement === 'widget') {
       return (
         <Text>
-          {list?.repo ? `${list.prs.length} PRs · ${list.issues.length} issues` : (list?.error ?? 'Loading…')}
+          {list?.repo ? `${list.prs.length} ${list.repo.gitlab ? 'MRs' : 'PRs'} · ${list.issues.length} issues` : (list?.error ?? 'Loading…')}
         </Text>
       )
     }
@@ -898,8 +1022,9 @@ export const register: Register = on => {
     // Merge or Close: a button, then Cancel and Confirm, then what is running.
     const guarded = (kind: Ask['kind'], number: number, head: string, isPrimary: boolean) => {
       const verb = kind === 'merge' ? 'Merge' : 'Close'
+      const ref = kind === 'merge' ? prRef(list?.repo, number) : `#${number}`
       if (now.busy?.kind === kind && now.busy.number === number) {
-        return <Text dimColor>{kind === 'merge' ? 'Merging' : 'Closing'} #{number}…</Text>
+        return <Text dimColor>{kind === 'merge' ? 'Merging' : 'Closing'} {ref}…</Text>
       }
       if (isSame(now.ask, kind, number)) {
         return (
@@ -907,7 +1032,7 @@ export const register: Register = on => {
             <Button key={`cancel-${number}`} label="Cancel" onPress={() => patch($, { ask: null })} />
             <Button
               key={`confirm-${kind}-${number}`}
-              label={`Confirm ${kind} #${number}`}
+              label={`Confirm ${kind} ${ref}`}
               variant="primary"
               onPress={() => (kind === 'merge' ? merge($, number) : close($, number))}
             />
@@ -930,7 +1055,8 @@ export const register: Register = on => {
 
     const work = (kind: Profiled, number: number, isPrimary: boolean) => {
       const repo = list?.repo
-      if (!repo) return null
+      // Its skill works through gh.
+      if (!repo || repo.gitlab) return null
       if (isStarting(kind, number)) return <Text dimColor>Starting…</Text>
       if (isChoosing(now.ask, kind, number, repo)) {
         return <Button key={`cancel-${kind}-${number}`} label="Cancel" onPress={() => patch($, { ask: null })} />
@@ -981,7 +1107,7 @@ export const register: Register = on => {
     // One link, not two: a terminal without links writes the address after each.
     const heading = (item: Row) => (
       <Box flexDirection="column">
-        <Text weight="medium" maxLines={2}><Link href={item.url} label={`#${item.number} ${item.title}`} /></Text>
+        <Text weight="medium" maxLines={2}><Link href={item.url} label={`${'state' in item ? prRef(list?.repo, item.number) : `#${item.number}`} ${item.title}`} /></Text>
         <Text dimColor={!item.description} wrap="truncate-end" maxLines={1}>
           {item.description || 'No description'}
         </Text>
@@ -999,8 +1125,10 @@ export const register: Register = on => {
       const why = keptBecause(repo, list?.prs ?? [], pr)
       const asking = now.ask?.kind === 'merge' ? now.ask : null
       const checkout = asking?.isTidying && !why && pr.base === repo.defaultBranch ? ` A checkout on it goes back to ${repo.defaultBranch}.` : ''
+      // What it's set to, not what it will do: the panel looks after the merge when it's to delete the branch.
+      if (pr.deletesBranch) return `GitLab is set to delete the branch then.${checkout}`
       if (repo.deletesBranch && !pr.isFork) return `GitHub then deletes the branch.${checkout}`
-      if (asking?.isBranchToGo && !why) return `the panel then deletes its branch on GitHub.${checkout}`
+      if (asking?.isBranchToGo && !why) return `the panel then deletes its branch on ${forgeName(repo)}.${checkout}`
 
       return `the branch is kept${now.settings.afterMerge === 'delete' && why ? `: ${why}` : ''}.`
     }
@@ -1026,7 +1154,7 @@ export const register: Register = on => {
           </Box>
           {isAsking && list?.repo && (
             <Text color="warning">
-              {isReady ? '' : `${pr.state}. `}Merges into {list.repo.name} with {list.repo.method ?? 'no allowed method'}; {branchFate(list.repo, pr)}
+              {isReady ? '' : `${pr.state}. `}Merges into {list.repo.name} {list.repo.gitlab ? 'as the project is set to' : `with ${list.repo.method ?? 'no allowed method'}`}; {branchFate(list.repo, pr)}
             </Text>
           )}
           {profileChoice('review', pr.number)}
@@ -1061,7 +1189,7 @@ export const register: Register = on => {
 
     // The way into auto-pilot mode; in it, Start and the way out.
     const autopilotBar = ({ repo, issues }: Listing) => {
-      if (!repo) return null
+      if (!repo || repo.gitlab) return null
       if (isStarting('autopilot')) return <Text dimColor>Starting auto-pilot…</Text>
       const said = outcome('autopilot')
       // They start all the same, so that Start's count never changes with the search.
@@ -1170,6 +1298,7 @@ export const register: Register = on => {
       ]
     }
 
+    const statusesOf = (repo: Repo, tab: View['tab']) => (!repo.gitlab ? STATUSES[tab] : tab === 'prs' ? GITLAB_STATUSES : null)
     const controls = (repo: Repo, tab: View['tab']) => (
       <Box columnGap="sm" flexWrap="wrap">
         <Select
@@ -1193,13 +1322,15 @@ export const register: Register = on => {
           value={narrowed[tab].opened}
           onSelect={opened => (isOpened(opened) ? narrow($, repo, tab, { opened }) : undefined)}
         />
-        <Select
-          key={`status-${tab}`}
-          label={STATUSES[tab].label}
-          options={STATUSES[tab].options}
-          value={narrowed[tab].status}
-          onSelect={status => narrow($, repo, tab, { status })}
-        />
+        {[statusesOf(repo, tab)].map(statuses => statuses && (
+          <Select
+            key={`status-${tab}`}
+            label={statuses.label}
+            options={statuses.options}
+            value={narrowed[tab].status}
+            onSelect={status => narrow($, repo, tab, { status })}
+          />
+        ))}
       </Box>
     )
 
@@ -1437,12 +1568,13 @@ export const register: Register = on => {
                       onPress={() => choose($, { afterMerge: value })}
                     />
                   </Box>
-                  <Text dimColor>{means}</Text>
+                  <Text dimColor>{list?.repo?.gitlab && value === 'keep' ? ON_GITLAB.keep : inWordsOf(list?.repo, means)}</Text>
                 </Box>
               )
             })}
           </Box>
         </Box>
+        {list?.repo?.gitlab && <Text dimColor>{ON_GITLAB.settings}</Text>}
         {profileSettings()}
         {KINDS.map(buttonSettings)}
       </Box>
@@ -1456,7 +1588,7 @@ export const register: Register = on => {
     const service = now.service && SERVICES[now.service.state]
     const rows = now.tab === 'prs' ? (shown?.prs ?? []) : (shown?.issues ?? [])
     const rowsError = now.tab === 'prs' ? list?.prsError : list?.issuesError
-    const noun = now.tab === 'prs' ? 'pull requests' : 'issues'
+    const noun = now.tab === 'prs' ? inWordsOf(list?.repo, 'pull requests') : 'issues'
     const done = inWords.format([
       ...(narrowed[now.tab].text ? ['searched'] : []),
       ...(isFiltered(now.tab) ? ['filtered'] : []),
@@ -1481,7 +1613,8 @@ export const register: Register = on => {
               }}
             />
           </Box>
-          <Box justifyContent={now.isOnGitHub ? 'space-between' : 'flex-end'} alignItems="center" gap="sm">
+          <Box justifyContent={now.isOnGitHub || list?.repo?.gitlab ? 'space-between' : 'flex-end'} alignItems="center" gap="sm">
+            {!now.isOnGitHub && list?.repo?.gitlab && <Text dimColor>GitLab, no service status</Text>}
             {now.isOnGitHub && (service
               ? <Text color={service.color}>{service.mark} GitHub {service.word}</Text>
               : <Text dimColor>GitHub status…</Text>)}
@@ -1501,16 +1634,18 @@ export const register: Register = on => {
         {shown?.error != null && (
           <Box flexDirection="column">
             <Text color="error">{shown.error}</Text>
-            <Text dimColor>Open a session in a GitHub repo, or run /git-panel with a folder.</Text>
+            <Text dimColor>Open a session in a GitHub or GitLab repo, or run /git-panel with a folder.</Text>
           </Box>
         )}
 
         {shown?.repo && (
           <Box gap="sm">
-            {tabButton('prs', `Pull requests ${shown.prs.length}`, '1')}
+            {tabButton('prs', `${inWordsOf(shown.repo, 'Pull requests')} ${shown.prs.length}`, '1')}
             {tabButton('issues', `Issues ${shown.issues.length}`, '2')}
           </Box>
         )}
+
+        {shown?.repo?.gitlab && <Text dimColor>{ON_GITLAB[now.tab]}</Text>}
 
         {!isInSettings && notice}
         {shown?.repo && rowsError && <Text color="error">{rowsError}</Text>}
@@ -1523,7 +1658,7 @@ export const register: Register = on => {
         {rows.length === LIMIT && (
           <Text dimColor>
             {done ? `Only the ${LIMIT} most recent ${noun} are ${done}` : `The ${LIMIT} most recent ${noun}`};
-            the rest are on GitHub.
+            the rest are on {forgeName(shown?.repo)}.
           </Text>
         )}
       </Box>

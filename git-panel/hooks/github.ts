@@ -23,6 +23,10 @@ export const ISSUE_ARGS = [
   '--jq', CUT_BODIES,
 ]
 
+export const forgeName = (repo: Repo | null | undefined) => (repo?.gitlab ? 'GitLab' : 'GitHub')
+/** A pull request's number as the place it's on writes it. An issue's is `#12` on both. */
+export const prRef = (repo: Repo | null | undefined, number: number) => `${repo?.gitlab ? '!' : '#'}${number}`
+
 /** `host/owner/name`, so an action lands on the repo that was listed. */
 const repoFlag = (repo: Repo) => ['-R', repo.url.replace(/^https?:\/\//, '')]
 
@@ -57,14 +61,14 @@ export const isBranchName = (ref: string) =>
 
 /** Why the panel must not delete a pull request's branch; null when it may. What GitHub didn't tell keeps it. */
 export function keptBecause(repo: Repo, prs: Branch[], { number, ref, base, isFork }: Branch): string | null {
-  if (isFork !== false) return isFork ? "it's in a fork" : "GitHub didn't say whether it's in a fork"
-  if (!ref || !base || !repo.defaultBranch) return "GitHub didn't say which branch is which"
+  if (isFork !== false) return isFork ? "it's in a fork" : `${forgeName(repo)} didn't say whether it's in a fork`
+  if (!ref || !base || !repo.defaultBranch) return `${forgeName(repo)} didn't say which branch is which`
   if (ref === repo.defaultBranch) return "it's the default branch"
   if (ref === base) return "it's the branch merged into"
   if (!isBranchName(ref)) return "its name isn't one git takes"
   const user = prs.find(pr => pr.number !== number && (pr.base === ref || (pr.ref === ref && !pr.isFork)))
 
-  return user ? `#${user.number} uses it too` : null
+  return user ? `${prRef(repo, user.number)} uses it too` : null
 }
 
 type Check = { status?: string; conclusion?: string; state?: string }
@@ -98,7 +102,7 @@ type RawPr = RawItem & RawBranch & {
 type RawIssue = RawItem & { assignees?: { login?: string }[] | null }
 
 // A title is anyone's text: control and invisible characters are dropped.
-const clean = (text: string | undefined) =>
+export const clean = (text: string | undefined) =>
   (text ?? '').replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]+/g, ' ').trim()
 
 // What a row can show of a description, and how much of its prose is read for that.

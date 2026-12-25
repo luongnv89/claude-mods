@@ -4,7 +4,7 @@ Mods for [Claude Code](https://claude.com/claude-code): small plugins that chang
 
 | Mod | What it does |
 | --- | --- |
-| [git-panel](git-panel/) | A side panel of the repo's open pull requests and issues, with buttons to merge, close, review and resolve them |
+| [git-panel](git-panel/) | A side panel of the repo's open pull requests and issues, on GitHub or GitLab, with buttons to merge and close them, and on GitHub to review and resolve them |
 | [mcc-panel](mcc-panel/) | A side panel of every [mcc](https://github.com/luongnv89/mcc) account's Claude Code usage: 5-hour, weekly and per-model limits, and login warnings |
 
 ## Install
