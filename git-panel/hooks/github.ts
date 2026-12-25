@@ -31,7 +31,7 @@ export const mergeArgs = (repo: Repo, method: MergeMethod, number: number, head:
   'pr', 'merge', String(number), ...repoFlag(repo), `--${method}`, '--match-head-commit', head,
 ]
 export const prStateArgs = (repo: Repo, number: number) => [
-  'pr', 'view', String(number), ...repoFlag(repo), '--json', 'state,headRefName,baseRefName,isCrossRepository',
+  'pr', 'view', String(number), ...repoFlag(repo), '--json', 'state,headRefName,headRefOid,baseRefName,isCrossRepository,mergeCommit',
 ]
 /** The open pull requests into a branch, or from one of its name, forks' too. The name is anyone's text: `=` keeps it a value. */
 export const usersArgs = (repo: Repo, side: 'base' | 'head', ref: string) => [
@@ -52,7 +52,7 @@ export const tipArgs = (repo: Repo, ref: string) => ['api', ...refArgs(repo, 're
 export const deleteBranchArgs = (repo: Repo, ref: string) => ['api', '-X', 'DELETE', ...refArgs(repo, 'refs', ref)]
 
 // Git's own rules, as far as they matter in an address: no `..`, no part that is empty or starts with a dot.
-const isBranchName = (ref: string) =>
+export const isBranchName = (ref: string) =>
   !/[\x00-\x20\x7f~^:?*[\\\p{Cs}]|\.\.|@\{/u.test(ref) && ref.split('/').every(part => part && !part.startsWith('.'))
 
 /** Why the panel must not delete a pull request's branch; null when it may. What GitHub didn't tell keeps it. */
@@ -208,13 +208,19 @@ const branchOf = (number: number, raw: RawBranch): Branch => ({
 })
 
 /** A pull request after its merge was sent; no state when gh's answer can't be read. */
-export function parseSent(json: string, number: number): Branch & { state?: string } {
+export type Sent = Branch & {
+  state?: string
+  /** Its last commit, and the one its merge made; empty when GitHub didn't tell. */
+  head: string
+  commit: string
+}
+export function parseSent(json: string, number: number): Sent {
   try {
-    const raw = JSON.parse(json) as RawBranch & { state?: string }
+    const raw = JSON.parse(json) as RawBranch & { state?: string; headRefOid?: string; mergeCommit?: { oid?: string } | null }
 
-    return { ...branchOf(number, raw), state: raw.state }
+    return { ...branchOf(number, raw), state: raw.state, head: raw.headRefOid ?? '', commit: raw.mergeCommit?.oid ?? '' }
   } catch {
-    return branchOf(number, {})
+    return { ...branchOf(number, {}), head: '', commit: '' }
   }
 }
 

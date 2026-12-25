@@ -2,11 +2,14 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Ask, Branch, ButtonField, Draft, Issue, Listing, Narrowing, Notice, Opened, Order, PullRequest, Repo, Row, Service, Settings, View, Work } from '../types'
+import { gitReason, parseAtWork, tidyCheckout } from './checkout'
+import type { Git } from './checkout'
 import {
   CLOSES_ARGS, ISSUE_ARGS, LIMIT, PR_ARGS, REPO_ARGS, STATES,
   age, closeArgs, deleteBranchArgs, firstLine, fitLabels, hasGitHubRemote, isGitHubUrl, keptBecause, mergeArgs,
   parseCloses, parseIssues, parsePrs, parseRepo, parseSent, parseService, parseUsers, prStateArgs, shorten, tipArgs, usersArgs,
 } from './github'
+import type { Sent } from './github'
 import {
   DISMISS_TOOL, START_TOOL, WORK,
   afterRefresh, backgroundArgs, backgroundId, checkedIn, desktopId, desktopRequest, isCardAsked, proposalId,
@@ -72,7 +75,9 @@ const AFTER_MERGE: { value: Settings['afterMerge']; label: string; means: string
   {
     value: 'delete', label: 'Delete the branch',
     means: "Once the pull request is merged, the panel deletes its branch on GitHub. It never deletes a fork's branch, "
-      + 'the default one, the one merged into or one that another open pull request uses.',
+      + 'the default one, the one merged into or one that another open pull request uses. '
+      + 'If your checkout is on that branch, the panel then brings it to the updated default branch and deletes the local one, '
+      + 'unless something there could be lost or a session is at work in it.',
   },
 ]
 const inWords = new Intl.ListFormat('en')
@@ -84,7 +89,7 @@ const EMPTY_VIEW: View = {
   order: { prs: 'newest', issues: 'newest' }, isOnGitHub: false, service: null,
 }
 const listing = atom({ plugin: 'git-panel', key: 'listing' } as const, null, { shape: 'listing-6' })
-const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-10' })
+const view = atom({ plugin: 'git-panel', key: 'view' } as const, EMPTY_VIEW, { shape: 'view-11' })
 
 type $ = EngineInterface
 type Ran = { ok: boolean; stdout: string; reason: string }
@@ -317,9 +322,11 @@ async function askFor($: $, kind: Ask['kind'], number: number, head: string) {
   const isDeleting = kind === 'merge' && (await loadSettings($)).afterMerge === 'delete'
   const list = await read($, listing)
   const pr = list?.prs.find(one => one.number === number)
-  const isBranchToGo = isDeleting && !!pr && !!list?.repo && !list.repo.deletesBranch
-    && keptBecause(list.repo, list.prs, pr) === null
-  await update($, view, now => (now.busy ? now : { ...now, ask: { kind, number, head, at, isBranchToGo }, notice: null }))
+  const isTidying = isDeleting && !!pr && !!list?.repo && keptBecause(list.repo, list.prs, pr) === null
+  const isBranchToGo = isTidying && !list?.repo?.deletesBranch
+  await update($, view, now => (
+    now.busy ? now : { ...now, ask: { kind, number, head, at, isBranchToGo, isTidying }, notice: null }
+  ))
 }
 
 /** The second press: takes the question, so only one press can ever act on it. */
@@ -352,12 +359,15 @@ async function usedBy($: $, root: string, repo: Repo, merged: Branch): Promise<s
   return users.some(some => !some || some.length >= LIMIT) ? unsure : null
 }
 
+/** How the end of a merged pull request's branch on GitHub went. */
+type Fate = Notice & { isGone: boolean }
+
 /** Deletes the branch of a pull request that is merged, and says how that went; the merge stands either way. */
-async function deleteBranch($: $, { root, prs }: Listing, repo: Repo, merged: Branch, head: string): Promise<Notice> {
+async function deleteBranch($: $, { root, prs }: Listing, repo: Repo, merged: Branch, head: string): Promise<Fate> {
   const done = `Merged #${merged.number}`
-  const kept = (why: string): Notice => ({ tone: 'good', text: `${done}. Its branch is kept: ${why}.` })
-  const failed = (why: string): Notice => ({ tone: 'wait', text: `${done}, but couldn't delete its branch: ${why}` })
-  const gone: Notice = { tone: 'good', text: `${done}. Its branch was already gone.` }
+  const kept = (why: string): Fate => ({ tone: 'good', text: `${done}. Its branch is kept: ${why}.`, isGone: false })
+  const failed = (why: string): Fate => ({ tone: 'wait', text: `${done}, but couldn't delete its branch: ${why}`, isGone: false })
+  const gone: Fate = { tone: 'good', text: `${done}. Its branch was already gone.`, isGone: true }
 
   // As GitHub says after the merge: the list may be older than a change of its base.
   const why = keptBecause(repo, prs, merged)
@@ -372,9 +382,92 @@ async function deleteBranch($: $, { root, prs }: Listing, repo: Repo, merged: Br
   // Something pushed since the merge would be lost with it.
   if (!head || tip.stdout.trim() !== head) return kept("it's no longer at the commit that merged")
   const ran = await gh($, deleteBranchArgs(repo, merged.ref), root)
-  if (ran.ok) return { tone: 'good', text: `${done} and deleted its branch.` }
+  if (ran.ok) return { tone: 'good', text: `${done} and deleted its branch.`, isGone: true }
 
   return ran.reason.includes('Reference does not exist') ? gone : failed(ran.reason)
+}
+
+// An app-launched session may not have these on its PATH either.
+async function readAtWork($: $): Promise<string[] | null> {
+  const home = (await $.env.get('HOME')) ?? ''
+  for (const path of ['claude', `${home}/.local/bin/claude`, '/opt/homebrew/bin/claude', '/usr/local/bin/claude']) {
+    // Only lists them: the one thing that is asked of `claude` here.
+    const ran = await $.process.run([path, 'agents', '--json'], { timeoutMs: 20_000 }).catch(() => null)
+    if (ran) return ran.exitCode === 0 ? parseAtWork(ran.stdout) : null
+  }
+
+  return null
+}
+
+/** Whether a folder is in this checkout, and not in a worktree or a repo of its own; null when that can't be told. */
+async function isIn($: $, folder: string, root: string): Promise<boolean | null> {
+  const found = await rootOf($, folder).catch(() => undefined)
+  if (found) return found === root
+  // One that is gone from the checkout says nothing of where its session went on.
+  if (folder === root || folder.startsWith(`${root}/`)) return null
+  if (found === null) return false
+
+  // Git can't run in a folder that is gone either.
+  return (await $.fs.exists(folder).catch(() => true)) ? null : false
+}
+
+const UNSURE = "couldn't tell whether a session is at work in it"
+// A session that has just begun may not be listed yet.
+const LISTED_MS = 60_000
+/** When the panel last started a session in a folder itself. */
+const startedAt = new Map<string, number>()
+
+/** Why a checkout may be in use, by this chat or any other session on this computer; null when it isn't. */
+async function whyInUse($: $, root: string): Promise<string | null> {
+  const { project, shell } = await chatFolders($)
+  if ((root === project || root === shell) && !(await isChatIdle($))) return 'this chat is at work in it'
+  const since = startedAt.get(root)
+  if (since !== undefined && (await $.clock.now()) - since < LISTED_MS) return 'the panel has just started a session in it'
+  const folders = await readAtWork($)
+  if (!folders) return UNSURE
+  const places = await Promise.all([...new Set(folders)].map(folder => isIn($, folder, root)))
+  if (places.includes(true)) return 'a session is at work in it, or waits for you there'
+
+  return places.includes(null) ? UNSURE : null
+}
+
+/** Takes the checkout off a branch that is merged and gone. Answers what became of it; null when it wasn't on that branch. */
+async function tidy($: $, root: string, repo: Repo, sent: Sent, notice: Notice): Promise<Notice | null> {
+  const git: Git = async (...args) => {
+    try {
+      const ran = await $.process.run(['git', ...args], {
+        // A switch that is cut short would leave the files half changed.
+        cwd: root, timeoutMs: args[0] === 'switch' ? 600_000 : 60_000, env: { GIT_TERMINAL_PROMPT: '0' },
+      })
+      // A part of an answer must not be read as the whole of it.
+      if (ran.isStdoutTruncated) return { code: null, stdout: '', reason: "git's answer is too long" }
+
+      return { code: ran.exitCode, stdout: ran.stdout, reason: gitReason(ran.stderr) || `git exited with ${ran.exitCode}` }
+    } catch (error) {
+      return { code: null, stdout: '', reason: reasonOf(error) }
+    }
+  }
+  let isStarting = false
+  let isClaimed = false
+  // Until it's done, a session that the panel starts gets a worktree of its own.
+  await update($, view, now => {
+    isStarting = now.starting.some(key => key.startsWith(`${repo.url} `))
+    isClaimed = !now.occupied.includes(root)
+
+    return isClaimed ? { ...now, occupied: [...now.occupied, root] } : now
+  })
+  try {
+    return await tidyCheckout({
+      git,
+      exists: path => $.fs.exists(path),
+      whyInUse: async () => (isStarting ? 'a session is being started' : await whyInUse($, root)),
+      onStart: () => patch($, { notice: { tone: 'wait', text: `${notice.text} Tidying your checkout…` } }),
+    }, { ...sent, defaultBranch: repo.defaultBranch ?? '' })
+  } catch (error) {
+    return { tone: 'wait', text: `Couldn't tidy your checkout: ${reasonOf(error)}` }
+  } finally {
+    if (isClaimed) await update($, view, now => ({ ...now, occupied: now.occupied.filter(one => one !== root) }))
+  }
 }
 
 async function merge($: $, number: number) {
@@ -392,16 +485,21 @@ async function merge($: $, number: number) {
   const seen = await gh($, prStateArgs(repo, number), root)
   const sent = parseSent(seen.ok ? seen.stdout : '', number)
   const isMerged = sent.state === 'MERGED'
-  const left = ask.isBranchToGo ? " The panel won't delete its branch." : ''
+  const left = ask.isBranchToGo ? " The panel won't delete its branch or change your checkout."
+    : ask.isTidying ? " The panel won't change your checkout."
+    : ''
   if (isMerged) {
     await update($, listing, now => now && { ...now, prs: now.prs.filter(pr => pr.number !== number) })
   }
-  const notice: Notice | null = !isMerged ? null
+  const fate: Fate | null = !isMerged ? null
     : ask.isBranchToGo ? await deleteBranch($, list, repo, sent, ask.head)
-    : { tone: 'good', text: `Merged #${number}.` }
+    // Where GitHub deletes them itself, by what it says of this one after the merge.
+    : { tone: 'good', text: `Merged #${number}.`, isGone: repo.deletesBranch && keptBecause(repo, list.prs, sent) === null }
+  const tidied = fate?.isGone && ask.isTidying ? await tidy($, root, repo, sent, fate) : null
   await patch($, {
     busy: null,
-    notice: notice ? notice
+    notice: fate && tidied ? { tone: tidied.tone === 'wait' ? 'wait' : fate.tone, text: `${fate.text} ${tidied.text}` }
+      : fate ? { tone: fate.tone, text: fate.text }
       : !ran.ok ? { tone: 'bad', text: `Can't merge #${number}: ${ran.reason}` }
       : sent.state === 'OPEN'
         ? { tone: 'wait', text: `Merge of #${number} accepted; it's waiting for its checks or the merge queue.${left}` }
@@ -429,6 +527,18 @@ async function close($: $, number: number) {
   await refresh($)
 }
 
+/** The repos that this chat is in: its project's, and its shell's, which a `cd` moves. */
+async function chatFolders($: $) {
+  const [project, shell] = await Promise.all([
+    $.session.root().then(folder => rootOf($, folder)).catch(() => null),
+    $.session.cwd().then(folder => rootOf($, folder)).catch(() => null),
+  ])
+
+  return { project, shell }
+}
+
+const isChatIdle = async ($: $) => (await $.session.info()).state?.status === 'idle'
+
 /**
  * Whether a new session may work in the folder itself: it holds no uncommitted
  * change and nobody is at work in it. The skills switch branches, so a second
@@ -440,7 +550,7 @@ async function claimFolder($: $, root: string, isChatHere: boolean): Promise<boo
     .run(['git', 'status', '--porcelain', '--', '.', ':(exclude).idd'], { cwd: root })
     .catch(() => null)
   const isClean = status?.exitCode === 0 && status.stdout.trim() === ''
-  if (!isClean || (isChatHere && (await $.session.info()).state?.status !== 'idle')) return false
+  if (!isClean || (isChatHere && !(await isChatIdle($)))) return false
   let isFree = false
   await update($, view, now => {
     isFree = !now.occupied.includes(root)
@@ -541,15 +651,15 @@ async function start($: $, kind: Job['kind'], numbers: number[], from: Repo) {
     const way = template ? { template } : { command: await commandOf($, skill) }
 
     // A shell `cd` moves the chat's cwd, but not its project, where the app starts a session.
-    const [project, shell] = await Promise.all([
-      $.session.root().then(folder => rootOf($, folder)).catch(() => null),
-      $.session.cwd().then(folder => rootOf($, folder)).catch(() => null),
-    ])
+    const { project, shell } = await chatFolders($)
     const isOwn = root === project
     if (await claimFolder($, root, isOwn || root === shell)) claimed = root
     const job: Job = { ...way, kind, numbers, repo, root }
     const { isStarted, how } = await launch($, key, job, claimed !== null, isOwn)
-    if (isStarted) claimed = null
+    if (isStarted) {
+      if (claimed) startedAt.set(claimed, await $.clock.now())
+      claimed = null
+    }
     result = isStarted
       ? { tone: 'good', text: `${verb} of ${refs} started in a new session. ${how}` }
       : { tone: 'wait', text: `${verb} of ${refs} is ready. ${how}` }
@@ -747,8 +857,9 @@ export const register: Register = on => {
     /** What becomes of the branch, for the question of a merge. */
     const branchFate = (repo: Repo, pr: PullRequest) => {
       const why = keptBecause(repo, list?.prs ?? [], pr)
-      if (repo.deletesBranch && !pr.isFork) return 'GitHub then deletes the branch.'
-      if (now.ask?.isBranchToGo && !why) return 'the panel then deletes its branch on GitHub.'
+      const checkout = now.ask?.isTidying && !why && pr.base === repo.defaultBranch ? ` A checkout on it goes back to ${repo.defaultBranch}.` : ''
+      if (repo.deletesBranch && !pr.isFork) return `GitHub then deletes the branch.${checkout}`
+      if (now.ask?.isBranchToGo && !why) return `the panel then deletes its branch on GitHub.${checkout}`
 
       return `the branch is kept${now.settings.afterMerge === 'delete' && why ? `: ${why}` : ''}.`
     }

@@ -77,6 +77,8 @@ export type Ask = {
   at: number
   /** Whether the question said that the panel deletes the branch after the merge. */
   isBranchToGo: boolean
+  /** Whether it said that a checkout on that branch then goes back to the default one. */
+  isTidying: boolean
 }
 
 /** What a button hands to a new session. */
@@ -87,7 +89,7 @@ export type ButtonField = `${Work}Label` | `${Work}Prompt`
 
 /** What the person chose in the settings view, kept across sessions. */
 export type Settings = Record<ButtonField, string> & {
-  /** What the panel does with a pull request's branch on GitHub once it's merged. */
+  /** What the panel does with a pull request's branch once it's merged: on GitHub, and in a checkout that is on it. */
   afterMerge: 'keep' | 'delete'
 }
 
