@@ -124,7 +124,8 @@ export function appliedOf(profile: Profile, running: Pick<Profile, 'model' | 'ef
   const has = runs && `the app says the session has ${runs}`
   if (model === 'yes' && effort === 'yes') return { isApplied: true, text: `Profile "${profile.name}"${runs && `: ${runs}`}.` }
   if (model === 'no' || effort === 'no') {
-    return { isApplied: false, text: `Profile "${profile.name}" wasn't applied as it is: it asks for ${inWords(profile)}, and ${has}.` }
+    // No more than that: a name can also stand for a model that it shares no word with.
+    return { isApplied: false, text: `Profile "${profile.name}" asks for ${inWords(profile)}, but ${has}.` }
   }
 
   return {

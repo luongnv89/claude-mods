@@ -2794,8 +2794,8 @@ test('on the desktop, a session starts with the profile, and the panel says what
 })
 
 for (const [what, answer, text] of [
-  ['another model', running('model-c', 'low'), /wasn't applied as it is: it asks for model-a with low thinking, and the app says the session has model-c with low thinking\.$/],
-  ['another thinking level', running('model-a', 'medium'), /it asks for model-a with low thinking, and the app says the session has model-a with medium thinking\.$/],
+  ['another model', running('model-c', 'low'), /Profile "Quick" asks for model-a with low thinking, but the app says the session has model-c with low thinking\.$/],
+  ['another thinking level', running('model-a', 'medium'), /asks for model-a with low thinking, but the app says the session has model-a with medium thinking\.$/],
   ['no thinking level', { text: '{"model":"model-a"}' }, /and the app says the session has model-a: the panel can't tell whether that's all of it\.$/],
   ['nothing that can be read', { text: 'oops' }, /but the panel can't tell/],
   ['an error', { text: '{"model":"model-a","effort":"low"}', isError: true }, /but the panel can't tell/],
