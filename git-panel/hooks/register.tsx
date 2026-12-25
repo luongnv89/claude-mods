@@ -113,18 +113,21 @@ async function loadSettings($: $): Promise<Settings> {
   return settings
 }
 
-/** A choice that can't be kept is not taken: the next merge would go by the one in the store. */
-async function changeSettings($: $, change: Partial<Settings>): Promise<boolean> {
+/** Answers why a choice couldn't be kept. It is then not taken: the next merge would go by the one in the store. */
+async function changeSettings($: $, change: Partial<Settings>): Promise<string | null> {
   try {
     await $.store.set(SETTINGS, withChange(await $.store.get(SETTINGS), change))
   } catch (error) {
-    await patch($, { notice: { tone: 'bad', text: `Couldn't save the setting: ${reasonOf(error)}` } })
-
-    return false
+    return `Couldn't save the setting: ${reasonOf(error)}`
   }
   await update($, view, now => ({ ...now, settings: { ...now.settings, ...change }, notice: null }))
 
-  return true
+  return null
+}
+
+async function chooseAfterMerge($: $, afterMerge: Settings['afterMerge']) {
+  const why = await changeSettings($, { afterMerge })
+  if (why) await patch($, { notice: { tone: 'bad', text: why } })
 }
 
 const setDraft = ($: $, field: ButtonField, draft: Draft | undefined) =>
@@ -134,11 +137,11 @@ const setDraft = ($: $, field: ButtonField, draft: Draft | undefined) =>
     return { ...now, drafts: draft ? { ...others, [field]: draft } : others }
   })
 
-/** Saves what a field of the settings holds, or says there why it can't be used. */
+/** Saves what a field of the settings holds, or says there why it can't. */
 async function saveField($: $, field: ButtonField, typed: string) {
-  const { text, why } = readField(field, typed)
-  const isSaved = !why && (await changeSettings($, { [field]: text }))
-  await setDraft($, field, isSaved ? undefined : { text: typed, why })
+  const { text, why: problem } = readField(field, typed)
+  const why = problem ?? (await changeSettings($, { [field]: text }))
+  await setDraft($, field, why ? { text: typed, why } : undefined)
 }
 
 /** The person's own prompt for a button; empty for the skill's. Throws when it can't be told or used: the skill is not what they chose. */
@@ -1059,8 +1062,8 @@ export const register: Register = on => {
       return (
         <Box key={kind} flexDirection="column">
           <Text weight="medium">{verb} button</Text>
-          {ownText(`${kind}Label`, 'Label', verb, 1)}
-          {ownText(`${kind}Prompt`, 'Prompt', `the ${skill} skill's`, 3)}
+          {ownText(`${kind}Label`, `${verb} label`, verb, 1)}
+          {ownText(`${kind}Prompt`, `${verb} prompt`, `the ${skill} skill's`, 3)}
           <Text dimColor>
             In a prompt, {slot} stands for {kind === 'autopilot' ? `the numbers of the checked ${what}, as in 12,15` : `the ${what}'s number`}.
           </Text>
@@ -1083,7 +1086,7 @@ export const register: Register = on => {
                       key={`after-merge-${value}`}
                       label={`${isChosen ? '●' : '○'} ${label}`}
                       variant={isChosen ? 'primary' : 'secondary'}
-                      onPress={() => changeSettings($, { afterMerge: value })}
+                      onPress={() => chooseAfterMerge($, value)}
                     />
                   </Box>
                   <Text dimColor>{means}</Text>
@@ -1097,6 +1100,8 @@ export const register: Register = on => {
     )
 
     const isInSettings = now.page === 'settings'
+    // Above the settings, which can be longer than the panel is high.
+    const notice = now.notice && <Text color={COLOR[now.notice.tone]}>{now.notice.text}</Text>
     /** The settings take the place of the lists. */
     const shown = isInSettings ? null : list
     const service = now.service && SERVICES[now.service.state]
@@ -1142,6 +1147,7 @@ export const register: Register = on => {
           </Box>
         </Box>
 
+        {isInSettings && notice}
         {isInSettings && settingsPage()}
         {shown?.error != null && (
           <Box flexDirection="column">
@@ -1157,7 +1163,7 @@ export const register: Register = on => {
           </Box>
         )}
 
-        {now.notice && <Text color={COLOR[now.notice.tone]}>{now.notice.text}</Text>}
+        {!isInSettings && notice}
         {shown?.repo && rowsError && <Text color="error">{rowsError}</Text>}
         {shown?.repo && !rowsError && rows.length === 0 && <Text dimColor>No open {noun}.</Text>}
 

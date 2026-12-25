@@ -116,8 +116,8 @@ After the merge, the panel says whether the branch was deleted, or why not. If t
 
 **Review button**, **Resolve button** and **Auto-pilot button** each have two fields. Press Enter or **Save** to keep what you typed, and **Use the default** to go back to the panel's own.
 
-- **Label** is what the button says on every row. It can be 20 characters wide (a Chinese character or an emoji counts as two), and each has to be one that shows. It changes nothing of what the button starts, and messages and sessions keep the usual name.
-- **Prompt** is what the new session is told, in place of the IDD skill, which then needn't be installed. It can have several lines; a new one is typed as in Claude Code's own prompt.
+- The **label** is what the button says on every row. It can be 20 characters wide (a Chinese character or an emoji counts as two), and each has to be one that shows. It changes nothing of what the button starts, and messages and sessions keep the usual name.
+- The **prompt** is what the new session is told, in place of the IDD skill, which then needn't be installed. It can have several lines; a new one is typed as in Claude Code's own prompt.
 
 A prompt has to say where the number goes:
 

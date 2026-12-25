@@ -2181,6 +2181,10 @@ test('a label or a prompt that cannot be saved stays in its field, and the butto
   expect(await says(ui, /^Couldn't save the setting: /)).toBeDefined()
   expect(await says(ui, 'Not saved')).toBeDefined()
   expect((await ui.find({ key: 'reviewLabel' }))?.props.value).toBe('Look')
+  // Said at the field alone, wherever the page is scrolled to.
+  expect(await ui.findAll({ type: 'Text', text: /^Couldn't save the setting: / })).toHaveLength(1)
+  await ui.input({ key: 'reviewLabel', text: 'Look!', kind: 'change' })
+  expect(await says(ui, /^Couldn't save the setting: /)).toBeUndefined()
   await ui.press({ key: 'settings' })
   expect((await ui.find({ key: 'review-12' }))?.props.label).toBe('Review')
   await ui.unmount()
