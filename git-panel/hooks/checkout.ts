@@ -17,6 +17,8 @@ export type Merge = {
   base: string
   commit: string
   defaultBranch: string
+  /** GitHub or GitLab. */
+  forge: string
 }
 
 type Look = {
@@ -93,7 +95,7 @@ async function dropLocal(git: Git, { ref, head }: Merge): Promise<string | null>
  */
 export async function tidyCheckout(look: Look, merge: Merge): Promise<Notice | null> {
   const { git } = look
-  const { ref, head, base, commit, defaultBranch: main } = merge
+  const { ref, head, base, commit, defaultBranch: main, forge } = merge
   const stays = (why: string): Notice => ({ tone: 'good', text: `Your checkout stays as it is: ${why}.` })
 
   const at = await git('symbolic-ref', '-q', 'HEAD')
@@ -103,7 +105,7 @@ export async function tidyCheckout(look: Look, merge: Merge): Promise<Notice | n
 
   if (!isBranchName(main) || main.startsWith('-')) return stays("the default branch's name isn't one git takes")
   if (base !== main) return stays(`the merge isn't into ${main}`)
-  if (!head || !commit) return stays("GitHub didn't say which commits merged")
+  if (!head || !commit) return stays(`${forge} didn't say which commits merged`)
   await look.onStart()
   const why = await whyNotNow(look)
   if (why) return stays(why)

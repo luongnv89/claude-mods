@@ -2,9 +2,10 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { deleteBranchArgs, excerpt, fitLabels, hasGitHubRemote, keptBecause } from '../hooks/github'
+import { STATES as GITHUB_STATES, deleteBranchArgs, excerpt, fitLabels, hasGitHubRemote, keptBecause } from '../hooks/github'
+import { GITLAB_STATES, forgeOf, glabEnv, glabReason, parseMrs, placeOf, placesOf } from '../hooks/gitlab'
 import { appliedOf, backgroundArgs, desktopRequest, isSameModel, parseRunning } from '../hooks/launch'
-import { ALL, passes, visibleRows } from '../hooks/rows'
+import { ALL, RANKS, passes, visibleRows } from '../hooks/rows'
 import { isModel, labelProblem, parseSettings, profileProblem, promptProblem } from '../hooks/settings'
 
 const PANE = {
@@ -50,6 +51,40 @@ const prList = (prs: ReturnType<typeof pr>[], args: string[]) => {
   return JSON.stringify(prs.filter(one => (base ?? one.baseRefName) === one.baseRefName && (head ?? one.headRefName) === one.headRefName))
 }
 
+// The fields and the forms they have in a real answer of gitlab.com's API, read without a sign-in.
+const LAB = 'https://git.acme.test/acme/tools/app'
+const SHA = 'a1b2c3d4e5'.repeat(4)
+const mr = (iid: number, more = {}) => ({
+  id: 9000 + iid, iid, project_id: 77, title: `MR ${iid}`, description: BODY, state: 'opened',
+  created_at: DATES.createdAt, updated_at: DATES.updatedAt, source_branch: `b${iid}`, target_branch: 'main',
+  source_project_id: 77, target_project_id: 77, author: { username: 'ann' }, draft: false, sha: SHA,
+  labels: [{ id: 1, name: 'bug', color: '#428bca' }], has_conflicts: false, detailed_merge_status: 'mergeable',
+  force_remove_source_branch: false, merge_commit_sha: null, squash_commit_sha: null,
+  web_url: `${LAB}/-/merge_requests/${iid}`, ...more,
+})
+const labIssue = (iid: number, more = {}) => ({
+  id: 8000 + iid, iid, title: `Task ${iid}`, description: BODY, created_at: DATES.createdAt, updated_at: DATES.updatedAt,
+  author: { username: 'bob' }, assignees: [], labels: [{ name: 'ops', color: '#ff0000' }], web_url: `${LAB}/-/work_items/${iid}`, ...more,
+})
+const endpointOf = (args: string[]) => args.at(-1) ?? ''
+const isWrite = (args: string[]) => args.includes('--method')
+/** What GitLab's API answers when all is well. */
+const lab = (args: string[]): string => {
+  const path = endpointOf(args).replace(/^projects\/[^/?]+/, '')
+  const of = (value: unknown) => JSON.stringify(value)
+  if (isWrite(args)) return path.includes('/merge_requests/') ? of(mr(12, { state: 'merged' })) : ''
+  if (path === '') return of({ id: 77, path_with_namespace: 'acme/tools/app', web_url: LAB, default_branch: 'main' })
+  if (/^\/merge_requests\/\d+$/.test(path)) return of(mr(12, { state: 'merged', merge_commit_sha: 'c0ffee' }))
+  const [, side, ref] = /[?&](source|target)_branch=([^&]*)/.exec(path) ?? []
+  if (path.startsWith('/merge_requests')) {
+    const all = [mr(12), mr(13, { draft: true, detailed_merge_status: 'draft_status' })]
+
+    return of(all.filter(one => !side || (side === 'source' ? one.source_branch : one.target_branch) === ref))
+  }
+
+  return path.startsWith('/issues') ? of([labIssue(7)]) : path.startsWith('/repository/branches/') ? of({ commit: { id: SHA } }) : ''
+}
+
 type Answer = { text: string; isError?: true } | { deny: string }
 type Ran = { exitCode?: number; stdout?: string; stderr?: string; isStdoutTruncated?: boolean }
 type World = {
@@ -59,6 +94,8 @@ type World = {
   commands?: string[]
   gh?: (args: string[]) => Ran | undefined | Promise<Ran>
   hasGhOnPath?: boolean
+  /** What glab answers; where it's found, and the hosts it's signed in to. Left out, it isn't installed. */
+  glab?: { path?: string; signedIn: string[]; api?: (args: string[]) => Ran | undefined }
   /** What the desktop app's start tool answers; left out, there is no such tool. */
   desktop?: Answer | ((name: unknown, call: Record<string, unknown>) => Answer | Promise<Answer>)
   /** What the app's tool says of a session it started; left out, there is no such tool. */
@@ -102,6 +139,7 @@ function world(on: On, w: World = {}) {
   const fetched: string[] = []
   const focused: (string | undefined)[] = []
   const gits: string[][] = []
+  const glabs: { args: string[]; env: Record<string, string | undefined> }[] = []
   const clock = mock.clock(on, { now: Date.parse('2026-01-03T00:00:00Z') })
   mock.env(on, { HOME: '/home/me' })
   // Played here rather than by `mock.store`, so that a test can look into it.
@@ -192,6 +230,17 @@ function world(on: On, w: World = {}) {
 
       return cwd.startsWith('/none') ? answer('', 128, 'fatal: not a git repository') : answer(`${cwd}\n`)
     }
+    if (/(?:^|\/)glab$/.test(argv[0] ?? '')) {
+      if (argv[0] !== (w.glab?.path ?? 'glab') || !w.glab) return { deny: 'ENOENT' }
+      const args = argv.slice(1)
+      glabs.push({ args, env: { ...e.init?.env } })
+      if (args[0] === '--version') return answer('glab 1.132.0')
+      const own = w.glab.api?.(args)
+      if (own) return answer(own.stdout ?? '', own.exitCode ?? 0, own.stderr ?? '', own.isStdoutTruncated)
+      if (args[0] === 'config') return answer(w.glab.signedIn.includes(args[4] ?? '') ? 'true\n' : '')
+
+      return answer(lab(args))
+    }
     if (argv[1] === 'agents') {
       const own = (await w.agents?.()) ?? { stdout: '[]' }
 
@@ -223,7 +272,7 @@ function world(on: On, w: World = {}) {
   /** The calls to GitHub's API, which only a branch to delete needs. */
   const calls = () => ran.filter(argv => argv[1] === 'api').map(argv => argv.slice(2))
 
-  return { clock, prompts, started, asked, background, toasts, ran, acts, calls, kept, fetched, focused, gits }
+  return { clock, prompts, started, asked, background, toasts, ran, acts, calls, kept, fetched, focused, gits, glabs }
 }
 
 const START = { cwd: '/work/app', surface: 'desktop', isInteractive: true } as const
@@ -2983,4 +3032,265 @@ test("a model's short name stands for its full one, and the full one is what is 
   expect(appliedOf(QUICK, { model: 'vendor-model-ab', effort: 'low' }).isApplied).toBe(false)
   expect(appliedOf({ ...QUICK, effort: '' }, { model: 'model-a', effort: 'max' }).isApplied).toBe(true)
   expect(parseRunning('{"model":"a\\u001b[31m b","effort":7}')).toEqual({ model: '', effort: '' })
+})
+
+const ON_LAB = {
+  remotes: () => remote('ssh://git@git.acme.test:2222/acme/tools/app.git'), glab: { signedIn: ['git.acme.test'] },
+} satisfies World
+const onLab = (api: (args: string[]) => Ran | undefined, more: World = {}): World => ({ ...ON_LAB, ...more, glab: { ...ON_LAB.glab, api } })
+/** What was asked of GitLab, not of glab's own settings. */
+const labCalls = (w: ReturnType<typeof world>) => w.glabs.map(({ args }) => args).filter(args => args[0] === 'api')
+const labWrites = (w: ReturnType<typeof world>) => labCalls(w).filter(isWrite)
+const confirm = async (ui: Ui, w: ReturnType<typeof world>, what: string) => {
+  await ui.press({ key: what })
+  await w.clock.advance(1000)
+  await ui.press({ key: `confirm-${what}` })
+}
+const HOSTED = ['api', '--hostname', 'git.acme.test']
+
+for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+  test(`on a self-hosted GitLab, lists, merges and closes on ${surface}`, async ($, on) => {
+    const w = world(on, ON_LAB)
+    const ui = await open($, w, surface)
+    expect(await ui.find({ type: 'Text', text: /!12 MR 12/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '✓ Ready' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '◌ Draft' })).toBeDefined()
+    expect(await ui.find({ type: 'Button', text: /Merge requests 2/ })).toBeDefined()
+
+    await ui.press({ key: 'merge-12' })
+    expect(await ui.find({ type: 'Text', text: 'Merges into acme/tools/app as the project is set to; the branch is kept.' })).toBeDefined()
+    // A double click is not a confirmation.
+    await ui.press({ key: 'confirm-merge-12' })
+    expect(labWrites(w)).toEqual([])
+    await w.clock.advance(1000)
+    await ui.press({ key: 'confirm-merge-12' })
+    expect(labWrites(w)).toEqual([[...HOSTED, '--method', 'PUT', '--raw-field', `sha=${SHA}`, 'projects/77/merge_requests/12/merge']])
+    expect(await ui.find({ type: 'Text', text: 'Merged !12.' })).toBeDefined()
+
+    await ui.press({ key: 'tab-issues' })
+    expect(await ui.find({ type: 'Text', text: /#7 Task 7/ })).toBeDefined()
+    await confirm(ui, w, 'close-7')
+    expect(labWrites(w)[1]).toEqual([...HOSTED, '--method', 'PUT', '--raw-field', 'state_event=close', 'projects/77/issues/7'])
+    expect(await ui.find({ type: 'Text', text: 'Closed #7.' })).toBeDefined()
+    // GitHub's tool has no part in it.
+    expect(w.ran).toEqual([])
+    await ui.unmount()
+  })
+}
+
+test('on GitLab, what works with GitHub only is away, and the panel says why', async ($, on) => {
+  const w = world(on, { ...ON_LAB, desktop: DESKTOP })
+  const ui = await open($, w)
+  expect(await ui.find({ key: 'review-12' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^Review isn't offered on GitLab: its skill works with GitHub only/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: STATUS })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'GitLab, no service status' })).toBeDefined()
+  expect(w.fetched).toEqual([])
+
+  await ui.press({ key: 'tab-issues' })
+  for (const key of ['resolve-7', 'autopilot', 'status-issues']) expect([key, await ui.find({ key })]).toEqual([key, undefined])
+  expect(await ui.find({ type: 'Text', text: /^Resolve and Auto-pilot aren't offered on GitLab.*Nor is the PR filter/ })).toBeDefined()
+  await ui.press({ key: 'settings' })
+  expect(await ui.find({ type: 'Text', text: /The panel leaves the branch on GitLab/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /The repo shown is on GitLab, where Review, Resolve and Auto-pilot aren't offered/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('on GitHub nothing is said of GitLab, and glab is never run', async ($, on) => {
+  const w = world(on, { glab: { signedIn: ['github.com', 'git.acme.test'] } })
+  const ui = await open($, w)
+  expect(await ui.find({ type: 'Text', text: /GitLab/ })).toBeUndefined()
+  expect(await ui.find({ key: 'review-12' })).toBeDefined()
+  expect(w.glabs).toEqual([])
+  await ui.unmount()
+})
+
+test("a checkout with a remote on github.com stays GitHub's, whatever its origin", async ($, on) => {
+  const w = world(on, {
+    ...ON_LAB, remotes: () => remote('git@git.acme.test:acme/tools/app.git') + remote('https://github.com/acme/app', 'mirror'),
+  })
+  const ui = await open($, w)
+  expect(await ui.find({ type: 'Text', text: /#12 PR 12/ })).toBeDefined()
+  expect(w.glabs).toEqual([])
+  await ui.unmount()
+})
+
+const NOT_KNOWN = 'none of the git remotes configured for this repository point to a known GitHub host.'
+for (const [name, glab, url, says] of [
+  ['glab is missing', undefined, 'git@gitlab.com:acme/app.git', /GitLab CLI \(glab\) not found. Install it from/],
+  ["glab isn't signed in", { signedIn: ['git.acme.test'] }, 'git@gitlab.com:acme/app.git',
+    "glab isn't signed in to gitlab.com. Run: glab auth login --hostname gitlab.com"],
+  // One line at the top of glab's own file would answer for every host.
+  ["glab's settings answer for any host", { signedIn: ['gitlab.com', ''] }, 'git@gitlab.com:acme/app.git', /glab isn't signed in to gitlab.com/],
+  ["glab's settings can't be read", { signedIn: [], api: () => ({ exitCode: 1, stdout: 'true', stderr: 'bad yaml' }) },
+    'git@gitlab.com:acme/app.git', /glab isn't signed in to gitlab.com/],
+  ['a host without gitlab in its name has no sign-in', { signedIn: ['gitlab.com'] }, 'git@code.acme.test:acme/app.git',
+    `${NOT_KNOWN} If code.acme.test is a GitLab, sign in to it: glab auth login --hostname code.acme.test`],
+] as const) {
+  test(`when ${name}, the panel says so and nothing is sent there`, async ($, on) => {
+    const w = world(on, { remotes: () => remote(url), glab: glab as World['glab'], gh: () => ({ exitCode: 1, stderr: NOT_KNOWN }) })
+    const ui = await open($, w)
+    expect(await ui.find({ type: 'Text', text: says })).toBeDefined()
+    expect(labCalls(w)).toEqual([])
+    await ui.unmount()
+  })
+}
+
+test('a sign-out since the list was read stops the merge before anything is sent', async ($, on) => {
+  const signedIn = ['git.acme.test']
+  const w = world(on, { ...ON_LAB, glab: { signedIn } })
+  const ui = await open($, w)
+  signedIn.pop()
+  const before = labCalls(w).length
+  await confirm(ui, w, 'merge-12')
+  expect(labCalls(w).length).toBe(before)
+  expect(await ui.find({ type: 'Text', text: /glab isn't signed in to git.acme.test/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test("glab is run where an app-launched session finds it, and never knows a host but the one it's given", async ($, on) => {
+  const w = world(on, { ...ON_LAB, glab: { ...ON_LAB.glab, path: '/opt/homebrew/bin/glab' } })
+  const ui = await open($, w)
+  expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+  const api = w.glabs.filter(({ args }) => args[0] === 'api')
+  expect(api.map(({ env }) => env)).toEqual(api.map(() => glabEnv('git.acme.test')))
+  for (const { env } of w.glabs) {
+    expect([env.GIT_DIR, env.GLAB_SEND_TELEMETRY, env.GLAB_CHECK_UPDATE, env.GITLAB_TOKEN, env.OAUTH_TOKEN, env.GLAB_DEBUG_HTTP])
+      .toEqual(['/dev/null', 'false', 'false', '', '', 'false'])
+  }
+  for (const { args } of api) expect(args.slice(0, 3)).toEqual(HOSTED)
+  await ui.unmount()
+})
+
+test('a branch that moved since the list was read is not merged, and the panel says why', async ($, on) => {
+  const w = world(on, onLab(args => isWrite(args) ? { exitCode: 1, stderr: 'glab: SHA does not match HEAD of source branch (HTTP 409)\n' }
+    : endpointOf(args).endsWith('/merge_requests/12') ? { stdout: JSON.stringify(mr(12)) } : undefined))
+  const ui = await open($, w)
+  await confirm(ui, w, 'merge-12')
+  expect(await ui.find({ type: 'Text', text: "Can't merge !12: SHA does not match HEAD of source branch (HTTP 409)" })).toBeDefined()
+  expect(await ui.find({ key: 'merge-12' })).toBeDefined()
+  await ui.unmount()
+})
+
+test("a merge request whose commit GitLab didn't tell is never sent to be merged", async ($, on) => {
+  const w = world(on, onLab(args => endpointOf(args).includes('/merge_requests?') ? { stdout: JSON.stringify([mr(12, { sha: null })]) } : undefined))
+  const ui = await open($, w)
+  await confirm(ui, w, 'merge-12')
+  expect(labWrites(w)).toEqual([])
+  expect(await ui.find({ type: 'Text', text: "Can't merge !12: GitLab didn't say which commit it's at." })).toBeDefined()
+  await ui.unmount()
+})
+
+const DELETES = { store: { settings: { afterMerge: 'delete' } } }
+const BRANCH = 'projects/77/repository/branches/b12'
+test('on GitLab, the panel deletes the branch once the merge request is merged, and tidies the checkout', async ($, on) => {
+  const w = world(on, { ...ON_LAB, ...DELETES, git: args => args[0] === 'symbolic-ref' ? { stdout: 'refs/heads/b12\n' } : args[0] === 'for-each-ref' ? { stdout: '' } : undefined })
+  const ui = await open($, w)
+  await ui.press({ key: 'merge-12' })
+  expect(await ui.find({ type: 'Text', text: /the panel then deletes its branch on GitLab. A checkout on it goes back to main/ })).toBeDefined()
+  await w.clock.advance(1000)
+  await ui.press({ key: 'confirm-merge-12' })
+  expect(labWrites(w).at(-1)).toEqual([...HOSTED, '--method', 'DELETE', BRANCH])
+  expect(await ui.find({ type: 'Text', text: /^Merged !12 and deleted its branch. Your checkout stays as it is/ })).toBeDefined()
+  await ui.unmount()
+})
+
+for (const [name, answer, says] of [
+  ['another merge request uses it', (path: string) => path.includes('target_branch=b12') ? { stdout: JSON.stringify([mr(14, { target_branch: 'b12' })]) } : undefined,
+    'Its branch is kept: !14 uses it too.'],
+  ['something was pushed since', (path: string) => path === BRANCH ? { stdout: JSON.stringify({ commit: { id: 'f'.repeat(40) } }) } : undefined,
+    "Its branch is kept: it's no longer at the commit that merged."],
+  ["GitLab doesn't tell of its users", (path: string) => path.includes('source_branch=') ? { exitCode: 1, stderr: 'glab: 500 (HTTP 500)' } : undefined,
+    "Its branch is kept: couldn't tell whether another open merge request uses it (500 (HTTP 500))."],
+  ['it is gone already', (path: string) => path === BRANCH ? { exitCode: 1, stderr: 'glab: 404 Branch Not Found (HTTP 404)' } : undefined,
+    'Its branch was already gone.'],
+] as const) {
+  test(`on GitLab, a merged branch isn't deleted when ${name}`, async ($, on) => {
+    const w = world(on, onLab(args => answer(endpointOf(args)), DELETES))
+    const ui = await open($, w)
+    await confirm(ui, w, 'merge-12')
+    expect(labWrites(w).filter(args => args.includes('DELETE'))).toEqual([])
+    const said = await ui.findAll({ type: 'Text', text: /^Merged !12/ })
+    expect(said.map(one => one.text)).toEqual([expect.stringContaining(says)])
+    await ui.unmount()
+  })
+}
+
+test('on GitLab, a fork\'s branch is kept, and one that GitLab itself deletes is left to it', async ($, on) => {
+  const w = world(on, onLab(args => endpointOf(args).includes('/merge_requests?')
+    ? { stdout: JSON.stringify([mr(12, { source_project_id: 78 }), mr(13, { force_remove_source_branch: true })]) }
+    : endpointOf(args).endsWith('/merge_requests/13') ? { stdout: JSON.stringify(mr(13, { state: 'merged', force_remove_source_branch: true })) } : undefined, DELETES))
+  const ui = await open($, w)
+  await ui.press({ key: 'merge-12' })
+  expect(await ui.find({ type: 'Text', text: /the branch is kept: it's in a fork/ })).toBeDefined()
+  await ui.press({ key: 'merge-13' })
+  expect(await ui.find({ type: 'Text', text: /GitLab is set to delete the branch then. A checkout on it goes back to main/ })).toBeDefined()
+  await w.clock.advance(1000)
+  await ui.press({ key: 'confirm-merge-13' })
+  expect(labWrites(w).length).toBe(1)
+  await ui.unmount()
+})
+
+test("a list of GitLab's that can't be read says why, and the other still shows", async ($, on) => {
+  const w = world(on, onLab(args => endpointOf(args).includes('/merge_requests?') ? { stdout: '[{"iid":', isStdoutTruncated: true }
+    : endpointOf(args).includes('/issues?') ? { exitCode: 1, stderr: 'glab: 401 Unauthorized (HTTP 401)' } : undefined))
+  const ui = await open($, w)
+  expect(await ui.find({ type: 'Text', text: 'the answer of git.acme.test is too long to read' })).toBeDefined()
+  await ui.press({ key: 'tab-issues' })
+  expect(await ui.find({ type: 'Text', text: /401 Unauthorized.*run: glab auth login --hostname git.acme.test/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('merge requests are filtered and sorted by the states GitLab tells', async ($, on) => {
+  const w = world(on, onLab(args => endpointOf(args).includes('/merge_requests?') ? { stdout: JSON.stringify([
+    mr(1, { detailed_merge_status: 'unchecked' }), mr(2, { detailed_merge_status: 'not_approved' }), mr(3),
+  ]) } : undefined))
+  const ui = await open($, w)
+  const rows = async () => (await ui.findAll({ type: 'Button', text: /^Merge$/ })).map(one => one.key)
+  await ui.select({ key: 'order-prs', value: 'status' })
+  expect(await rows()).toEqual(['merge-3', 'merge-2', 'merge-1'])
+  await ui.select({ key: 'status-prs', value: 'Needs review' })
+  expect(await rows()).toEqual(['merge-2'])
+  await ui.unmount()
+})
+
+test('where a remote points is read from any form of address', () => {
+  const at = (host: string, project = 'acme/tools/app') => ({ host, project })
+  for (const [url, place] of [
+    ['git@gitlab.com:acme/tools/app.git', at('gitlab.com')],
+    ['git.acme.test:acme/tools/app', at('git.acme.test')],
+    ['ssh://git@GIT.acme.test:2222/acme/tools/app.git', at('git.acme.test')],
+    ['ssh://git@altssh.gitlab.com:443/acme/tools/app.git', at('gitlab.com')],
+    ['https://me:token@git.acme.test/acme/tools/app/', at('git.acme.test')],
+    ['https://git.acme.test:443/acme/tools/app.git', at('git.acme.test')],
+    ['https://git.acme.test:8443/acme/tools/app.git', at('git.acme.test:8443')],
+    ['/work/acme/app', null], ['../app', null], ['C:\\work\\app', null], ['file:///work/acme/app', null],
+    ['git@-oProxy:acme/app', null], ['git@gitlab.com:app', null], ['git@gitlab.com:acme/a b', null], ['git@gitlab.com:acme/app?x=1', null],
+  ] as const) expect([url, placeOf(url)]).toEqual([url, place])
+  expect(placesOf(remote('git@b.test:x/y', 'fork') + remote('git@a.test:x/y')).map(place => place.host)).toEqual(['a.test', 'b.test'])
+})
+
+test("a branch's name can't leave its place in an address of GitLab's, or be filled in by glab", () => {
+  const repo = { name: 'a/b', url: LAB, method: null, deletesBranch: false, defaultBranch: 'main', gitlab: { host: 'git.acme.test:8443', project: '77' } }
+  const { tip, users, merge } = forgeOf(repo)
+  // Such a host isn't one that --hostname takes: it's told in the environment alone.
+  expect(tip(repo, 'a/../b:id?x#y')).toEqual(['api', 'projects/77/repository/branches/a%2F..%2Fb%3Aid%3Fx%23y'])
+  expect(users(repo, 'head', 'a&state=merged').at(-1)).toBe('projects/77/merge_requests?state=opened&per_page=50&source_branch=a%26state%3Dmerged')
+  expect(['', '@file', 'main'].map(head => merge(repo, 1, head))).toEqual([null, null, null])
+  expect(glabEnv('git.acme.test:8443').GITLAB_HOST).toBe('git.acme.test:8443')
+})
+
+test('what stands in the way of a merge request is told in words, and what is unknown is not called ready', () => {
+  const said = (more: object) => parseMrs(JSON.stringify([mr(1, more)]))[0]?.state
+  expect(said({ detailed_merge_status: 'draft_status', has_conflicts: true, draft: true })).toBe('Conflicts')
+  expect(said({ draft: true })).toBe('Draft')
+  expect(['ci_still_running', 'ci_must_pass', 'discussions_not_resolved', 'checking', 'security_policy_violations', undefined]
+    .map(detailed_merge_status => said({ detailed_merge_status })))
+    .toEqual(['Checks running', 'Pipeline must pass', 'Open threads', 'Not checked', 'Blocked', 'Not checked'])
+  for (const states of [GITHUB_STATES, GITLAB_STATES]) expect(RANKS.filter(state => states.some(one => one === state))).toEqual([...states])
+})
+
+test("glab's reason is told without the box around it", () => {
+  expect(glabReason('\n   ERROR  \n\n  Get "https://a.test/": no such host.  \n', 'a.test')).toBe('Get "https://a.test/": no such host.')
+  expect(glabReason('! a warning\nglab: 404 Project Not Found (HTTP 404)\n', 'a.test')).toBe('404 Project Not Found (HTTP 404)')
 })

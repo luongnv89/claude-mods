@@ -7,7 +7,7 @@
     {
       "name": "git-panel",
       "source": "./git-panel",
-      "description": "A side panel of the repo's open pull requests and issues: merge, close, review and resolve them with the IDD skills."
+      "description": "A side panel of the repo's open pull requests and issues, on GitHub or GitLab: merge and close them, and on GitHub review and resolve them with the IDD skills."
     },
     {
       "name": "mcc-panel",

@@ -1,6 +1,6 @@
 # Git Panel
 
-The open pull requests and issues of the repo you're in, in a panel beside your Claude Code chat. Modeled on [rex-github](https://github.com/luongnv89/rex-extensions/tree/main/github), the same idea for the Rex terminal.
+The open pull requests and issues of the repo you're in, on GitHub or [GitLab](#gitlab), in a panel beside your Claude Code chat. Modeled on [rex-github](https://github.com/luongnv89/rex-extensions/tree/main/github), the same idea for the Rex terminal.
 
 ```text
 acme/app                             [ Refresh ]
@@ -27,6 +27,7 @@ ann · fix/sidebar-reload · 2d
 It needs:
 
 - the [GitHub CLI](https://cli.github.com) (`gh`), signed in with `gh auth login`;
+- for a repo on GitLab, the [GitLab CLI](https://gitlab.com/gitlab-org/cli) (`glab`) instead, 1.111 or newer, signed in with `glab auth login`;
 - for **Review**, **Resolve** and **Auto-pilot**, the [IDD skills](https://luongnv.com/idd) `issue-pr-review`, `issue-resolver` and `auto-pilot`. A button that sends [your own prompt](#settings) needs no skill.
 
 ## Use
@@ -77,7 +78,7 @@ For a repo on github.com, the line under its name is GitHub's own status, from [
 | `◆ GitHub maintenance` | Maintenance is under way |
 | `? GitHub status unknown` | The status couldn't be read; the rest of the panel works as before |
 
-It stays when the repo itself can't be read. The panel asks `www.githubstatus.com` for it when it refreshes, at most once a minute, and never while it's closed. A repo on another host, GitHub Enterprise included, shows no status.
+It stays when the repo itself can't be read. The panel asks `www.githubstatus.com` for it when it refreshes, at most once a minute, and never while it's closed. A repo on another host, GitHub Enterprise and GitLab included, shows no status.
 
 Each row links to its page on GitHub, and shows one line of its description, as plain text, and the time since its last update.
 
@@ -195,9 +196,35 @@ It works in the repo's folder when that is free (from a card, only Auto-pilot do
 
 When no session can be started, the panel says why and nothing runs. In a folder Claude Code doesn't trust yet, open `claude` there once first.
 
+## GitLab
+
+For a repo on gitlab.com or on a GitLab of your own, the panel lists its open merge requests (`!12`) and issues (`#7`), and **Merge** and **Close** ask first as on GitHub. Search, sort, the label and opened filters, and the settings for a branch and your checkout after a merge work the same. What differs:
+
+- **Merge** goes by the project's and the merge request's own settings for the method and squashing. GitLab refuses it if the branch changed since the list was read, and the panel sends none when GitLab didn't say which commit it listed.
+- **Whether GitLab deletes the branch** itself is set on each merge request, and the question says so. Otherwise the panel does what you chose for after a merge.
+- **A merge request's state** is the one thing GitLab says stands in the way of its merge: ready, checks running, needs review, conflicts, changes requested, pipeline must pass, open threads, needs rebase, blocked, draft, or not checked yet. The status filter and sort use those.
+- **Review**, **Resolve** and **Auto-pilot** aren't there, with your own prompts neither: the IDD skills work with GitHub only.
+- **The PR filter** of the issues isn't there: GitLab's list doesn't say which merge requests close an issue.
+- **The status line** isn't there: it's GitHub's.
+
+### Which GitLab
+
+A repo with any remote on github.com is GitHub's, and `glab` isn't run for it. Otherwise the panel goes by the host in the address of `origin`, then of the other remotes, and takes the first that `glab` is signed in to. The rest is left to `gh`, as for GitHub Enterprise.
+
+The panel sends nothing to a host that `glab` has no sign-in for. It reads that from `glab`'s own settings, without a request, again before each call. When `glab` is missing or has no sign-in, a host with `gitlab` in its name gets a message that says so. For any other host the panel can't know that it's a GitLab until you sign in to it with `glab auth login --hostname <host>`.
+
+It runs `glab` with its usage reports and update checks off, since those go to hosts by themselves.
+
+These don't work:
+
+- a sign-in by a token in the environment only, such as `GITLAB_TOKEN`, or one made with a `glab` older than 1.111: sign in again;
+- a `use_keyring` line at the top of `glab`'s settings, outside `hosts`: the panel then can't tell the hosts apart, and takes none as signed in;
+- an SSH alias in the remote's address, or a GitLab whose SSH host has another name than its website;
+- a GitLab under a path of its website, such as `example.com/gitlab`, when the remote's address starts with `https`.
+
 ## Limits
 
-GitHub only. A mobile app that can't draw a text field in a panel shows no search and no labels, prompts or profiles to change, and one that can't draw a list of choices shows no sorting or filters, and no way to give a button its profile.
+GitHub and GitLab only. A mobile app that can't draw a text field in a panel shows no search and no labels, prompts or profiles to change, and one that can't draw a list of choices shows no sorting or filters, and no way to give a button its profile.
 
 ## License
 

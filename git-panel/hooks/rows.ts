@@ -1,6 +1,5 @@
 // Pure half of the lists: which rows are drawn of what GitHub answered.
 import type { Issue, Label, Listing, Narrowing, Opened, Order, Repo, Row, Search } from '../types'
-import { STATES } from './github'
 
 /** The search, when it was typed for this repo: another one starts without. */
 export const searchOf = (search: Search | null, repo: Repo | null): Search | null =>
@@ -13,6 +12,14 @@ export const searchAfter = (search: Search | null, repo: Repo | null): Search | 
 // An accented letter can come as one character or as two: both are the same here.
 const plain = (text: string) => text.normalize('NFC').toLowerCase()
 
+/** The states of a pull request, and of a merge request, in the order a sort puts them: ready, waiting, blocked, the rest. */
+export const RANKS = [
+  'Approved', 'Checks passed', 'Ready',
+  'Checks running', 'Needs review',
+  'Conflicts', 'Checks failed', 'Changes requested', 'Pipeline must pass', 'Open threads', 'Needs rebase', 'Blocked',
+  'Draft', 'No checks', 'Not checked',
+]
+
 const byName = new Intl.Collator('en', { numeric: true }).compare
 
 /** Its labels as a list sorted by label shows them: the first is the one that places the row. */
@@ -21,7 +28,7 @@ export const sortLabels = (labels: Label[]) => [...labels].sort((a, b) => byName
 const openedAt = (row: Row) => Date.parse(row.createdAt) || null
 const labelOf = (row: Row) => sortLabels(row.labels)[0]?.name ?? null
 // A pull request's is what its row says. An issue's is whether someone has it: the ones free to take come first.
-const statusOf = (row: Row) => ('state' in row ? STATES.findIndex(state => state === row.state) : Math.min(row.assignees.length, 1))
+const statusOf = (row: Row) => ('state' in row ? RANKS.indexOf(row.state) : Math.min(row.assignees.length, 1))
 
 /** Compares two rows by a value of theirs. A row without one comes last, whichever way the others go. */
 const by = <V>(valueOf: (row: Row) => V | null, compare: (a: V, b: V) => number) => (a: Row, b: Row) => {

@@ -10,6 +10,8 @@ export type Repo = {
   deletesBranch: boolean
   /** Null when GitHub didn't tell. */
   defaultBranch: string | null
+  /** Where glab finds it, by its number there; left out for a repo on GitHub. */
+  gitlab?: { host: string; project: string }
 }
 
 /** Which branches a pull request is about, by their exact names; empty when GitHub didn't tell. */
@@ -19,6 +21,8 @@ export type Branch = {
   base: string
   /** Whether `ref` is another repo's branch; null when GitHub didn't tell. */
   isFork: boolean | null
+  /** On GitLab, which decides that for each: whether it deletes `ref` itself once it's merged. */
+  deletesBranch?: boolean
 }
 
 export type PullRequest = Branch & {
